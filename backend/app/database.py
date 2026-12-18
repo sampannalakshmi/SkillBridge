@@ -273,7 +273,36 @@ class LocalSQLiteStore:
                     source_label TEXT NOT NULL DEFAULT 'Sample MVP Listing',
                     is_sample INTEGER NOT NULL DEFAULT 1,
                     last_checked_at TEXT NOT NULL,
+                    provider_name TEXT NOT NULL DEFAULT 'Sample MVP Listing',
+                    provider_job_id TEXT NOT NULL DEFAULT '',
+                    company_logo_url TEXT NOT NULL DEFAULT '',
+                    work_mode TEXT NOT NULL DEFAULT 'Not specified',
+                    employment_type TEXT NOT NULL DEFAULT 'Internship',
+                    experience_level TEXT NOT NULL DEFAULT 'Not provided',
+                    posting_date TEXT NOT NULL DEFAULT '',
+                    application_deadline TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    job_status TEXT NOT NULL DEFAULT 'Active',
+                    first_fetched_at TEXT NOT NULL DEFAULT '',
+                    last_verified_at TEXT NOT NULL DEFAULT '',
+                    last_updated_at TEXT NOT NULL DEFAULT '',
+                    expiry_date TEXT NOT NULL DEFAULT '',
+                    missing_sync_count INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS job_sync_logs (
+                    id TEXT PRIMARY KEY,
+                    trigger_type TEXT NOT NULL DEFAULT 'manual',
+                    status TEXT NOT NULL DEFAULT 'success',
+                    providers_attempted TEXT NOT NULL DEFAULT '[]',
+                    jobs_fetched INTEGER NOT NULL DEFAULT 0,
+                    jobs_inserted INTEGER NOT NULL DEFAULT 0,
+                    jobs_updated INTEGER NOT NULL DEFAULT 0,
+                    jobs_pending INTEGER NOT NULL DEFAULT 0,
+                    error_logs TEXT NOT NULL DEFAULT '[]',
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS coding_questions (
@@ -428,6 +457,32 @@ class LocalSQLiteStore:
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE coding_questions ADD COLUMN {col_name} {col_def}")
 
+            opp_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(opportunities)").fetchall()
+            }
+            for col_name, col_def in [
+                ("provider_name", "TEXT NOT NULL DEFAULT 'Sample MVP Listing'"),
+                ("provider_job_id", "TEXT NOT NULL DEFAULT ''"),
+                ("company_logo_url", "TEXT NOT NULL DEFAULT ''"),
+                ("work_mode", "TEXT NOT NULL DEFAULT 'Not specified'"),
+                ("employment_type", "TEXT NOT NULL DEFAULT 'Internship'"),
+                ("experience_level", "TEXT NOT NULL DEFAULT 'Not provided'"),
+                ("posting_date", "TEXT NOT NULL DEFAULT ''"),
+                ("application_deadline", "TEXT NOT NULL DEFAULT ''"),
+                ("source_url", "TEXT NOT NULL DEFAULT ''"),
+                ("job_status", "TEXT NOT NULL DEFAULT 'Active'"),
+                ("first_fetched_at", "TEXT NOT NULL DEFAULT ''"),
+                ("last_verified_at", "TEXT NOT NULL DEFAULT ''"),
+                ("last_updated_at", "TEXT NOT NULL DEFAULT ''"),
+                ("expiry_date", "TEXT NOT NULL DEFAULT ''"),
+                ("missing_sync_count", "INTEGER NOT NULL DEFAULT 0"),
+            ]:
+                if col_name not in opp_cols:
+                    conn.execute(f"ALTER TABLE opportunities ADD COLUMN {col_name} {col_def}")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_opportunities_provider_unique ON opportunities(provider_name, provider_job_id) WHERE provider_job_id <> ''"
+            )
+
     def _seed_catalog(self) -> None:
         now = utc_now_iso()
         with self._connect() as conn:
@@ -516,11 +571,12 @@ class LocalSQLiteStore:
             opp_count = conn.execute("SELECT COUNT(*) FROM opportunities").fetchone()[0]
             if opp_count == 0:
                 for o in OPPORTUNITIES_CATALOG:
+                    work_mode = "Remote" if "remote" in o["location"].lower() else ("Hybrid" if "hybrid" in o["location"].lower() else "Onsite")
                     conn.execute(
                         """
                         INSERT INTO opportunities
-                        (id, title, company, opportunity_type, role_category, description, required_skills, location, eligibility, application_url, source_label, is_sample, last_checked_at, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (id, title, company, opportunity_type, role_category, description, required_skills, location, eligibility, application_url, source_label, is_sample, last_checked_at, provider_name, provider_job_id, work_mode, employment_type, experience_level, posting_date, job_status, first_fetched_at, last_verified_at, last_updated_at, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(uuid.uuid4()),
@@ -536,6 +592,16 @@ class LocalSQLiteStore:
                             o["source_label"],
                             1 if o["is_sample"] else 0,
                             o["last_checked_at"],
+                            "Sample MVP Listing",
+                            "",
+                            work_mode,
+                            o["opportunity_type"],
+                            "Entry-Level / Intern",
+                            o["last_checked_at"],
+                            "Active",
+                            now,
+                            now,
+                            now,
                             now,
                         ),
                     )

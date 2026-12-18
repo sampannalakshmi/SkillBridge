@@ -104,6 +104,12 @@ Open `http://localhost:5173` in your browser.
 - `FRONTEND_ORIGIN` — Allowed CORS origin (default `http://localhost:5173`)
 - `AUTH_SECRET` — Secret key for signing local JWT sessions
 - `DEMO_SQLITE_PATH` — Local SQLite file path used in Demo Mode (default `./skillbridge_demo.db`)
+- `LINKEDIN_ACCESS_TOKEN` — Optional authorized LinkedIn Partner API OAuth token (disabled unless explicitly configured; never scrapes LinkedIn)
+- `LINKEDIN_PARTNER_API_URL` — Optional authorized LinkedIn Partner Job Search endpoint URL
+- `REMOTIVE_API_URL` — Remotive public API endpoint (default `https://remotive.com/api/remote-jobs`)
+- `ARBEITNOW_API_URL` — Arbeitnow public API endpoint (default `https://www.arbeitnow.com/api/job-board-api`)
+- `JOB_SYNC_CRON_SECRET` — Shared secret header (`X-Cron-Secret`) protecting `POST /api/opportunities/sync/cron`
+- `ENABLE_DAILY_JOB_SYNC` — Enable in-process daily background scheduler alongside external cron (`true` by default)
 
 ### Frontend (`frontend/.env`)
 
@@ -111,14 +117,14 @@ Open `http://localhost:5173` in your browser.
 - `VITE_SUPABASE_URL` — Optional public Supabase URL
 - `VITE_SUPABASE_ANON_KEY` — Optional public Supabase anon key
 
-> Never put `SUPABASE_SERVICE_ROLE_KEY` or `AI_API_KEY` in `frontend/.env`.
+> Never put `SUPABASE_SERVICE_ROLE_KEY`, `AI_API_KEY`, `LINKEDIN_ACCESS_TOKEN`, or `JOB_SYNC_CRON_SECRET` in `frontend/.env`.
 
 ---
 
 ## Supabase Configuration
 
 1. Create a new Supabase project.
-2. Run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql), [`supabase/migrations/002_seed_data.sql`](supabase/migrations/002_seed_data.sql), and [`supabase/migrations/003_assessment_upgrade.sql`](supabase/migrations/003_assessment_upgrade.sql) in the Supabase SQL Editor.
+2. Run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql), [`supabase/migrations/002_seed_data.sql`](supabase/migrations/002_seed_data.sql), [`supabase/migrations/003_assessment_upgrade.sql`](supabase/migrations/003_assessment_upgrade.sql), and [`supabase/migrations/005_live_job_vacancies.sql`](supabase/migrations/005_live_job_vacancies.sql) in the Supabase SQL Editor.
 3. Add `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to `backend/.env` (and optionally `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` to `frontend/.env`).
 4. To grant admin access to an account in Supabase, update `role = 'admin'` in the `students` table directly in SQL.
 
@@ -134,6 +140,17 @@ Open `http://localhost:5173` in your browser.
 
 ---
 
+## Live Job Vacancies & Personalized Matching
+
+- **Authorized Multi-Provider Architecture:**
+  - **LinkedIn (`LinkedInAuthorizedProvider`):** Opt-in adapter active only when both `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_PARTNER_API_URL` are configured. Never scrapes LinkedIn or fabricates LinkedIn vacancies when unconfigured.
+  - **Remotive (`RemotiveProvider`) & Arbeitnow (`ArbeitnowProvider`):** Free public job JSON feeds normalized into a common opportunity schema preserving exact original provider application URLs.
+- **Personalized Job Matching (`/opportunities`):** Connects each vacancy to the student's `student_skills`, assessment-validated evidence, AI-recommended career roles (`compute_role_recommendations`), and selected career goal—clearly separating `Assessment-validated` skills from unvalidated skills and never presenting relevance scores as hiring probability.
+- **Apply Now Security:** Backend `validate_safe_http_url` allows only valid `http://` and `https://` URLs (blocking `javascript:`, `data:`, and malformed links) and opens the exact original provider URL in a new tab (`rel="noopener noreferrer"`).
+- **Daily Synchronization & Idempotency:** Runs via Render Cron (`render.yaml` `skillbridge-daily-job-sync` calling `POST /api/opportunities/sync/cron` with `X-Cron-Secret`), in-process daily scheduler, or Admin manual trigger (`POST /api/admin/opportunities/sync`). Uses overlap locking, provider unique indexes, grace-period status reconciliation (`Verification pending` before `Closed`), and `job_sync_logs` audit history while preserving existing jobs on provider failure.
+
+---
+
 ## AI API Configuration
 
 Set `AI_API_KEY`, `AI_BASE_URL`, and `AI_MODEL` in `backend/.env`. All LLM responses are requested in JSON format and validated using Pydantic schemas before use.
@@ -144,16 +161,16 @@ Set `AI_API_KEY`, `AI_BASE_URL`, and `AI_MODEL` in `backend/.env`. All LLM respo
 
 When `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` or `AI_API_KEY` are not provided, SkillBridge automatically runs in a clearly labelled **Demo Mode**:
 
-- **Database Demo Mode:** Persists all registrations, discovery conversations, skills, assessments, roadmaps, and project completions in a local SQLite database (`backend/skillbridge_demo.db`).
+- **Database Demo Mode:** Persists all registrations, discovery conversations, skills, assessments, roadmaps, synced job vacancies, and project completions in a local SQLite database (`backend/skillbridge_demo.db`).
 - **Demo Accounts (seeded locally):**
   - Student: `student@skillbridge.demo` / `StudentDemo123!`
   - Admin: `admin@skillbridge.demo` / `AdminDemo123!`
 - **Simulated AI Mode:** Uses an adaptive context-aware conversation engine across 11 skill domains and transparent rubric keyword evaluation for written assessment answers, clearly marked as Demo Mode in the UI.
-- **Sample Opportunities:** Opportunity listings are clearly marked `Sample MVP Listing` so no fake external jobs or URLs are presented as live openings.
+- **Opportunities:** Sample fallback listings are clearly marked `Sample MVP Listing`, while synced vacancies display their verified live provider (`Remotive`, `Arbeitnow`, or `LinkedIn` when partner credentials are active).
 
 ---
 
 ## Deployment
 
 - **Frontend (Vercel):** Set root directory to `frontend`, build command `npm run build`, output directory `dist`, and configure `VITE_API_BASE_URL` pointing to your Render backend URL. `vercel.json` handles SPA routing.
-- **Backend (Render):** Use `render.yaml` (`rootDir: backend`, `uvicorn app.main:app --host 0.0.0.0 --port $PORT`) and configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AI_API_KEY`, `FRONTEND_ORIGIN`, and `AUTH_SECRET`.
+- **Backend (Render):** Use `render.yaml` (`rootDir: backend`, `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, plus the `skillbridge-daily-job-sync` cron job) and configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AI_API_KEY`, `FRONTEND_ORIGIN`, `AUTH_SECRET`, and `JOB_SYNC_CRON_SECRET`.

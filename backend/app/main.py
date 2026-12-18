@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -15,11 +16,23 @@ from app.routers import (
     skills,
 )
 from app.services.ai_service import ai_service
+from app.services.job_sync_service import start_daily_scheduler, stop_daily_scheduler
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    start_daily_scheduler()
+    try:
+        yield
+    finally:
+        stop_daily_scheduler()
+
 
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
     description="SkillBridge — AI-Powered Skill Discovery and Career Guidance Platform (No Resume Upload).",
+    lifespan=lifespan,
 )
 
 origins = [o.strip() for o in settings.FRONTEND_ORIGIN.split(",") if o.strip()]
@@ -45,6 +58,7 @@ app.include_router(roadmaps.router)
 app.include_router(projects.router)
 app.include_router(progress.router)
 app.include_router(opportunities.router)
+app.include_router(opportunities.cron_router)
 app.include_router(admin.router)
 
 

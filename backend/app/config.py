@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     CODE_EXECUTION_API_KEY: str = ""
     CODE_EXECUTION_PROVIDER: str = "piston"
 
+    # Live Job Providers & Daily Synchronization
+    LINKEDIN_ACCESS_TOKEN: str = ""
+    LINKEDIN_PARTNER_API_URL: str = ""
+    REMOTIVE_API_URL: str = "https://remotive.com/api/remote-jobs?limit=50"
+    ARBEITNOW_API_URL: str = "https://www.arbeitnow.com/api/job-board-api"
+    JOB_SYNC_CRON_SECRET: str = ""
+    ENABLE_DAILY_JOB_SYNC: bool = True
+
     # Security & Persistence
     FRONTEND_ORIGIN: str = "http://localhost:5173"
     AUTH_SECRET: str = "skillbridge-dev-secret-change-in-production-92a7f3"
@@ -38,6 +46,10 @@ class Settings(BaseSettings):
     @property
     def is_code_sandbox_configured(self) -> bool:
         return bool(self.CODE_EXECUTION_API_URL.strip())
+
+    @property
+    def is_linkedin_configured(self) -> bool:
+        return bool(self.LINKEDIN_ACCESS_TOKEN.strip() and self.LINKEDIN_PARTNER_API_URL.strip())
 
 
 settings = Settings()

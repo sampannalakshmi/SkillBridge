@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.db_repo import repo
 from app.dependencies import require_admin
+from app.services.job_providers import get_registered_providers, validate_safe_http_url
+from app.services.job_sync_service import run_job_sync
 from app.schemas.admin import (
     AdminCodingQuestionRequest,
     AdminCodingTestCaseInput,
@@ -240,10 +242,29 @@ def admin_delete_project(project_id: str):
 
 @router.post("/opportunities")
 def admin_create_opportunity(payload: AdminOpportunityRequest):
-    return {"opportunity": repo.create_opportunity(payload.model_dump())}
+    data = payload.model_dump()
+    if data.get("application_url"):
+        safe_url = validate_safe_http_url(data["application_url"])
+        if not safe_url:
+            raise HTTPException(status_code=400, detail="Application URL must be a valid http:// or https:// URL.")
+        data["application_url"] = safe_url
+    return {"opportunity": repo.create_opportunity(data)}
 
 
 @router.delete("/opportunities/{opp_id}")
 def admin_delete_opportunity(opp_id: str):
     repo.delete_opportunity(opp_id)
     return {"deleted": True}
+
+
+@router.post("/opportunities/sync")
+def admin_trigger_job_sync():
+    return run_job_sync(trigger_type="manual")
+
+
+@router.get("/opportunities/sync-logs")
+def admin_get_job_sync_logs():
+    return {
+        "provider_statuses": [p.status_info() for p in get_registered_providers()],
+        "sync_logs": repo.list_job_sync_logs(limit=20),
+    }

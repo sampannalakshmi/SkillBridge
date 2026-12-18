@@ -728,12 +728,12 @@ class Repo:
         )
         return local_store.fetch_one("SELECT * FROM student_projects WHERE id = ?", (spid,))  # type: ignore[return-value]
 
-    # --- Opportunities ---
+    # --- Opportunities & Live Job Sync ---
     def list_opportunities(self) -> List[Dict[str, Any]]:
         if _is_supabase():
             return supabase_client.select("opportunities", order="created_at.desc")  # type: ignore[union-attr]
         return local_store.fetch_all(
-            "SELECT * FROM opportunities ORDER BY created_at DESC",
+            "SELECT * FROM opportunities ORDER BY is_sample ASC, last_verified_at DESC, created_at DESC",
             json_fields=["required_skills"],
             bool_fields=["is_sample"],
         )
@@ -742,12 +742,165 @@ class Repo:
         now = utc_now_iso()
         today = now[:10]
         if _is_supabase():
-            return supabase_client.insert("opportunities", {**data, "last_checked_at": today})  # type: ignore[union-attr]
+            return supabase_client.insert(  # type: ignore[union-attr]
+                "opportunities",
+                {
+                    **data,
+                    "last_checked_at": today,
+                    "first_fetched_at": now,
+                    "last_verified_at": now,
+                    "last_updated_at": now,
+                },
+            )
+        oid = str(uuid.uuid4())
+        loc = data["location"]
+        work_mode = data.get("work_mode") or (
+            "Remote" if "remote" in loc.lower() else ("Hybrid" if "hybrid" in loc.lower() else "Onsite")
+        )
+        local_store.execute(
+            """
+            INSERT INTO opportunities
+            (id, title, company, opportunity_type, role_category, description, required_skills, location, eligibility, application_url, source_label, is_sample, last_checked_at, provider_name, provider_job_id, company_logo_url, work_mode, employment_type, experience_level, posting_date, application_deadline, source_url, job_status, first_fetched_at, last_verified_at, last_updated_at, expiry_date, missing_sync_count, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                oid,
+                data["title"],
+                data["company"],
+                data["opportunity_type"],
+                data["role_category"],
+                data["description"],
+                json.dumps(data.get("required_skills", [])),
+                loc,
+                data["eligibility"],
+                data.get("application_url", ""),
+                data.get("source_label", "Sample MVP Listing"),
+                1 if data.get("is_sample", True) else 0,
+                today,
+                data.get("provider_name", "Sample MVP Listing"),
+                data.get("provider_job_id", ""),
+                data.get("company_logo_url", ""),
+                work_mode,
+                data.get("employment_type", data["opportunity_type"]),
+                data.get("experience_level", "Not provided"),
+                data.get("posting_date", today),
+                data.get("application_deadline", ""),
+                data.get("source_url", ""),
+                data.get("job_status", "Active"),
+                now,
+                now,
+                now,
+                data.get("expiry_date", ""),
+                now,
+            ),
+        )
+        return local_store.fetch_one("SELECT * FROM opportunities WHERE id = ?", (oid,), json_fields=["required_skills"], bool_fields=["is_sample"])  # type: ignore[return-value]
+
+    def upsert_synced_opportunity(self, data: Dict[str, Any]) -> str:
+        """Idempotent upsert for synced provider jobs. Returns 'inserted' or 'updated'."""
+        now = utc_now_iso()
+        today = now[:10]
+        provider_name = data["provider_name"]
+        provider_job_id = data["provider_job_id"]
+
+        existing = None
+        if _is_supabase():
+            rows = supabase_client.select(  # type: ignore[union-attr]
+                "opportunities",
+                {"provider_name": f"eq.{provider_name}", "provider_job_id": f"eq.{provider_job_id}"},
+            )
+            existing = rows[0] if rows else None
+            if not existing and data.get("application_url"):
+                rows2 = supabase_client.select("opportunities", {"application_url": f"eq.{data['application_url']}"})  # type: ignore[union-attr]
+                existing = rows2[0] if rows2 else None
+            if existing:
+                supabase_client.update(  # type: ignore[union-attr]
+                    "opportunities",
+                    {"id": f"eq.{existing['id']}"},
+                    {
+                        **data,
+                        "is_sample": False,
+                        "last_checked_at": today,
+                        "last_verified_at": now,
+                        "last_updated_at": now,
+                        "missing_sync_count": 0,
+                    },
+                )
+                return "updated"
+            supabase_client.insert(  # type: ignore[union-attr]
+                "opportunities",
+                {
+                    **data,
+                    "is_sample": False,
+                    "last_checked_at": today,
+                    "first_fetched_at": now,
+                    "last_verified_at": now,
+                    "last_updated_at": now,
+                    "missing_sync_count": 0,
+                },
+            )
+            return "inserted"
+
+        existing = local_store.fetch_one(
+            "SELECT id FROM opportunities WHERE provider_name = ? AND provider_job_id = ?",
+            (provider_name, provider_job_id),
+        )
+        if not existing and data.get("application_url"):
+            existing = local_store.fetch_one(
+                "SELECT id FROM opportunities WHERE application_url = ? AND application_url <> ''",
+                (data["application_url"],),
+            )
+        if not existing:
+            existing = local_store.fetch_one(
+                "SELECT id FROM opportunities WHERE lower(title) = lower(?) AND lower(company) = lower(?) AND lower(location) = lower(?)",
+                (data["title"], data["company"], data["location"]),
+            )
+
+        if existing:
+            local_store.execute(
+                """
+                UPDATE opportunities SET
+                    title = ?, company = ?, opportunity_type = ?, role_category = ?, description = ?,
+                    required_skills = ?, location = ?, eligibility = ?, application_url = ?, source_label = ?,
+                    is_sample = 0, last_checked_at = ?, company_logo_url = ?, work_mode = ?, employment_type = ?,
+                    experience_level = ?, posting_date = ?, application_deadline = ?, source_url = ?,
+                    job_status = ?, last_verified_at = ?, last_updated_at = ?, expiry_date = ?, missing_sync_count = 0
+                WHERE id = ?
+                """,
+                (
+                    data["title"],
+                    data["company"],
+                    data["opportunity_type"],
+                    data["role_category"],
+                    data["description"],
+                    json.dumps(data.get("required_skills", [])),
+                    data["location"],
+                    data["eligibility"],
+                    data["application_url"],
+                    data["source_label"],
+                    today,
+                    data.get("company_logo_url", ""),
+                    data.get("work_mode", "Not specified"),
+                    data.get("employment_type", data["opportunity_type"]),
+                    data.get("experience_level", "Not provided"),
+                    data.get("posting_date", ""),
+                    data.get("application_deadline", ""),
+                    data.get("source_url", ""),
+                    data.get("job_status", "Active"),
+                    now,
+                    now,
+                    data.get("expiry_date", ""),
+                    existing["id"],
+                ),
+            )
+            return "updated"
+
         oid = str(uuid.uuid4())
         local_store.execute(
             """
-            INSERT INTO opportunities (id, title, company, opportunity_type, role_category, description, required_skills, location, eligibility, application_url, source_label, is_sample, last_checked_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO opportunities
+            (id, title, company, opportunity_type, role_category, description, required_skills, location, eligibility, application_url, source_label, is_sample, last_checked_at, provider_name, provider_job_id, company_logo_url, work_mode, employment_type, experience_level, posting_date, application_deadline, source_url, job_status, first_fetched_at, last_verified_at, last_updated_at, expiry_date, missing_sync_count, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             """,
             (
                 oid,
@@ -759,14 +912,107 @@ class Repo:
                 json.dumps(data.get("required_skills", [])),
                 data["location"],
                 data["eligibility"],
-                data.get("application_url", ""),
-                data.get("source_label", "Sample MVP Listing"),
-                1 if data.get("is_sample", True) else 0,
+                data["application_url"],
+                data["source_label"],
                 today,
+                provider_name,
+                provider_job_id,
+                data.get("company_logo_url", ""),
+                data.get("work_mode", "Not specified"),
+                data.get("employment_type", data["opportunity_type"]),
+                data.get("experience_level", "Not provided"),
+                data.get("posting_date", ""),
+                data.get("application_deadline", ""),
+                data.get("source_url", ""),
+                data.get("job_status", "Active"),
+                now,
+                now,
+                now,
+                data.get("expiry_date", ""),
                 now,
             ),
         )
-        return local_store.fetch_one("SELECT * FROM opportunities WHERE id = ?", (oid,), json_fields=["required_skills"], bool_fields=["is_sample"])  # type: ignore[return-value]
+        return "inserted"
+
+    def reconcile_missing_provider_jobs(self, provider_name: str, seen_provider_ids: List[str]) -> int:
+        """Applies verification grace policy to jobs missing from a successful provider fetch.
+        Missing once/twice -> Verification pending; missing >= 3 consecutive syncs -> Closed.
+        """
+        now = utc_now_iso()
+        pending_count = 0
+        seen_set = set(seen_provider_ids)
+
+        if _is_supabase():
+            rows = supabase_client.select("opportunities", {"provider_name": f"eq.{provider_name}"})  # type: ignore[union-attr]
+            for r in rows:
+                if r.get("provider_job_id") in seen_set:
+                    continue
+                misses = int(r.get("missing_sync_count", 0)) + 1
+                new_status = "Closed" if misses >= 3 else "Verification pending"
+                if new_status == "Verification pending":
+                    pending_count += 1
+                supabase_client.update(  # type: ignore[union-attr]
+                    "opportunities",
+                    {"id": f"eq.{r['id']}"},
+                    {"missing_sync_count": misses, "job_status": new_status, "last_updated_at": now},
+                )
+            return pending_count
+
+        rows = local_store.fetch_all(
+            "SELECT id, provider_job_id, missing_sync_count, expiry_date FROM opportunities WHERE provider_name = ? AND is_sample = 0",
+            (provider_name,),
+        )
+        for r in rows:
+            if r.get("provider_job_id") in seen_set:
+                continue
+            misses = int(r.get("missing_sync_count") or 0) + 1
+            new_status = "Closed" if misses >= 3 else "Verification pending"
+            if new_status == "Verification pending":
+                pending_count += 1
+            local_store.execute(
+                "UPDATE opportunities SET missing_sync_count = ?, job_status = ?, last_updated_at = ? WHERE id = ?",
+                (misses, new_status, now, r["id"]),
+            )
+        return pending_count
+
+    def create_job_sync_log(self, log_data: Dict[str, Any]) -> Dict[str, Any]:
+        if _is_supabase():
+            return supabase_client.insert("job_sync_logs", log_data)  # type: ignore[union-attr]
+        lid = str(uuid.uuid4())
+        local_store.execute(
+            """
+            INSERT INTO job_sync_logs
+            (id, trigger_type, status, providers_attempted, jobs_fetched, jobs_inserted, jobs_updated, jobs_pending, error_logs, started_at, completed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                lid,
+                log_data["trigger_type"],
+                log_data["status"],
+                json.dumps(log_data.get("providers_attempted", [])),
+                log_data.get("jobs_fetched", 0),
+                log_data.get("jobs_inserted", 0),
+                log_data.get("jobs_updated", 0),
+                log_data.get("jobs_pending", 0),
+                json.dumps(log_data.get("error_logs", [])),
+                log_data["started_at"],
+                log_data["completed_at"],
+            ),
+        )
+        return local_store.fetch_one(
+            "SELECT * FROM job_sync_logs WHERE id = ?",
+            (lid,),
+            json_fields=["providers_attempted", "error_logs"],
+        )  # type: ignore[return-value]
+
+    def list_job_sync_logs(self, limit: int = 15) -> List[Dict[str, Any]]:
+        if _is_supabase():
+            return supabase_client.select("job_sync_logs", order="started_at.desc")[:limit]  # type: ignore[union-attr]
+        return local_store.fetch_all(
+            "SELECT * FROM job_sync_logs ORDER BY started_at DESC LIMIT ?",
+            (limit,),
+            json_fields=["providers_attempted", "error_logs"],
+        )
 
     def delete_opportunity(self, opp_id: str) -> None:
         if _is_supabase():

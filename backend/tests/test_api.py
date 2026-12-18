@@ -611,3 +611,189 @@ def test_role_based_access_control_admin_and_student_accounts():
             assert (await client.delete(f"/api/admin/resources/{res_id}", headers=ad_headers)).status_code == 200
 
     asyncio.run(run())
+
+
+def test_live_job_vacancies_sync_security_and_personalized_matching(monkeypatch):
+    from app.config import settings
+    from app.services import job_sync_service
+    from app.services.job_providers import validate_safe_http_url
+
+    # 1. Strict HTTP/HTTPS URL validation
+    assert validate_safe_http_url("https://remotive.com/remote-jobs/python-dev-123") == "https://remotive.com/remote-jobs/python-dev-123"
+    assert validate_safe_http_url("http://boards.greenhouse.io/acme/jobs/42") == "http://boards.greenhouse.io/acme/jobs/42"
+    assert validate_safe_http_url("javascript:alert(1)") == ""
+    assert validate_safe_http_url("data:text/html,<script>alert(1)</script>") == ""
+    assert validate_safe_http_url("vbscript:msgbox(1)") == ""
+    assert validate_safe_http_url("/relative/path") == ""
+    assert validate_safe_http_url("not-a-url") == ""
+
+    # Prepare mock providers: one working (Remotive mock), one failing (Arbeitnow mock), one disabled (LinkedIn)
+    remotive_batch = [
+        {
+            "provider_name": "Remotive",
+            "provider_job_id": "rem-1001",
+            "title": "Junior Python Backend Developer",
+            "company": "OpenStack Labs",
+            "company_logo_url": "",
+            "opportunity_type": "Full-time",
+            "employment_type": "Full-time",
+            "work_mode": "Remote",
+            "role_category": "Python Developer",
+            "experience_level": "Entry Level",
+            "description": "Build FastAPI services with Python, SQL, and REST APIs.",
+            "required_skills": ["Python", "SQL", "FastAPI", "REST APIs"],
+            "location": "Remote",
+            "eligibility": "Open to early-career developers",
+            "posting_date": "2026-04-01",
+            "application_deadline": "",
+            "application_url": "https://remotive.com/remote-jobs/python-backend-1001",
+            "source_url": "https://remotive.com/remote-jobs/python-backend-1001",
+            "source_label": "Remotive",
+            "is_sample": False,
+            "job_status": "Active",
+            "expiry_date": "",
+        },
+        {
+            "provider_name": "Remotive",
+            "provider_job_id": "rem-1002",
+            "title": "Software Engineering Intern (React & JS)",
+            "company": "Frontend Studio",
+            "company_logo_url": "",
+            "opportunity_type": "Internship",
+            "employment_type": "Internship",
+            "work_mode": "Remote",
+            "role_category": "Frontend Developer",
+            "experience_level": "Internship / Student",
+            "description": "Work on modern React and JavaScript web applications.",
+            "required_skills": ["React", "JavaScript"],
+            "location": "Remote",
+            "eligibility": "Students and graduates",
+            "posting_date": "2026-04-02",
+            "application_deadline": "",
+            "application_url": "https://remotive.com/remote-jobs/react-intern-1002",
+            "source_url": "https://remotive.com/remote-jobs/react-intern-1002",
+            "source_label": "Remotive",
+            "is_sample": False,
+            "job_status": "Active",
+            "expiry_date": "",
+        },
+    ]
+
+    class MockRemotive:
+        name = "Remotive"
+        def is_configured(self): return True
+        def status_info(self): return {"provider": "Remotive", "configured": True, "mode": "live_public_api", "reason": "ok"}
+        def fetch_jobs(self): return list(remotive_batch)
+
+    class MockArbeitnowFailing:
+        name = "Arbeitnow"
+        def is_configured(self): return True
+        def status_info(self): return {"provider": "Arbeitnow", "configured": True, "mode": "live_public_api", "reason": "ok"}
+        def fetch_jobs(self): raise RuntimeError("Upstream timeout")
+
+    class MockLinkedInDisabled:
+        name = "LinkedIn"
+        def is_configured(self): return False
+        def status_info(self): return {"provider": "LinkedIn", "configured": False, "mode": "disabled", "reason": "Requires partner credentials."}
+        def fetch_jobs(self): return []
+
+    monkeypatch.setattr(job_sync_service, "get_registered_providers", lambda: [MockLinkedInDisabled(), MockRemotive(), MockArbeitnowFailing()])
+    monkeypatch.setattr(settings, "JOB_SYNC_CRON_SECRET", "test-cron-secret-123")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # 2. Seed student and admin tokens
+            ad = await client.post("/api/auth/login", json={"email": "admin@skillbridge.demo", "password": "AdminDemo123!"})
+            assert ad.status_code == 200
+            ad_headers = {"Authorization": f"Bearer {ad.json()['access_token']}"}
+
+            st = await client.post("/api/auth/login", json={"email": "student@skillbridge.demo", "password": "StudentDemo123!"})
+            assert st.status_code == 200
+            st_headers = {"Authorization": f"Bearer {st.json()['access_token']}"}
+
+            # 3. Admin opportunity creation rejects unsafe javascript: URL
+            bad_opp = await client.post(
+                "/api/admin/opportunities",
+                json={
+                    "title": "Unsafe Job",
+                    "company": "Test Co",
+                    "opportunity_type": "Internship",
+                    "role_category": "Python Developer",
+                    "description": "Test desc",
+                    "required_skills": ["Python"],
+                    "location": "Remote",
+                    "eligibility": "Students",
+                    "application_url": "javascript:alert('xss')",
+                },
+                headers=ad_headers,
+            )
+            assert bad_opp.status_code == 400
+
+            # 4. Protected cron endpoint rejects missing/wrong secret, accepts valid secret
+            no_secret = await client.post("/api/opportunities/sync/cron")
+            assert no_secret.status_code == 403
+            bad_secret = await client.post("/api/opportunities/sync/cron", headers={"x-cron-secret": "wrong"})
+            assert bad_secret.status_code == 403
+
+            # 5. Admin triggers sync: Remotive inserts 2, Arbeitnow error logged without failing whole DB
+            sync1 = await client.post("/api/admin/opportunities/sync", headers=ad_headers)
+            assert sync1.status_code == 200
+            log1 = sync1.json()["sync_log"]
+            assert log1["status"] == "partial"
+            assert log1["jobs_inserted"] == 2
+            assert log1["jobs_updated"] == 0
+            assert any(e["provider"] == "Arbeitnow" and e["level"] == "error" for e in log1["error_logs"])
+
+            # 6. Second sync via cron endpoint is idempotent (updates 2, inserts 0 -> no duplicates)
+            sync2 = await client.post("/api/opportunities/sync/cron", headers={"x-cron-secret": "test-cron-secret-123"})
+            assert sync2.status_code == 200
+            log2 = sync2.json()["sync_log"]
+            assert log2["jobs_inserted"] == 0
+            assert log2["jobs_updated"] == 2
+
+            # 7. Grace-period reconciliation: remove rem-1002 and run sync -> Verification pending -> after 3 misses -> Closed
+            remotive_batch.pop(1)
+            sync3 = await client.post("/api/admin/opportunities/sync", headers=ad_headers)
+            assert sync3.status_code == 200
+            assert sync3.json()["sync_log"]["jobs_pending"] == 1
+            await client.post("/api/admin/opportunities/sync", headers=ad_headers)
+            await client.post("/api/admin/opportunities/sync", headers=ad_headers)
+
+            # Verify sync logs endpoint
+            logs_res = await client.get("/api/admin/opportunities/sync-logs", headers=ad_headers)
+            assert logs_res.status_code == 200
+            assert len(logs_res.json()["sync_logs"]) >= 5
+
+            # 8. Student personalized job matching (Python + SQL skills, Python Developer selected)
+            await client.post("/api/skills", json={"skill_name": "Python", "proficiency": "Intermediate", "concepts_known": ["Functions"]}, headers=st_headers)
+            await client.post("/api/skills", json={"skill_name": "SQL", "proficiency": "Beginner", "concepts_known": ["SELECT"]}, headers=st_headers)
+            recs = await client.get("/api/careers/recommendations", headers=st_headers)
+            assert recs.status_code == 200
+            py_role = next(r for r in recs.json()["recommendations"] if r["title"] == "Python Developer")
+            await client.post("/api/careers/select", json={"role_id": py_role["role_id"]}, headers=st_headers)
+
+            opps_res = await client.get("/api/opportunities", headers=st_headers)
+            assert opps_res.status_code == 200
+            body = opps_res.json()
+            assert body["selected_role_title"] == "Python Developer"
+            assert body["statistics"]["total_active_vacancies"] >= 1
+            assert body["statistics"]["live_provider_count"] >= 1
+
+            all_opps = body["opportunities"]
+            rem_active = next(o for o in all_opps if o.get("provider_job_id") == "rem-1001")
+            rem_closed = next(o for o in all_opps if o.get("provider_job_id") == "rem-1002")
+            assert rem_closed["job_status"] == "Closed"
+            assert rem_active["job_status"] == "Active"
+            assert rem_active["application_url"] == "https://remotive.com/remote-jobs/python-backend-1001"
+            assert rem_active["has_valid_application_url"] is True
+            assert rem_active["matches_selected_role"] is True
+            assert rem_active["relevance_score"] > 0
+            assert "hiring probability" in rem_active["score_disclaimer"].lower()
+            assert any(u["skill_name"] == "SQL" for u in rem_active["matching_unvalidated_skills"])
+
+            # Filter by role=recommended returns matching Python Developer role
+            rec_only = await client.get("/api/opportunities?role=recommended", headers=st_headers)
+            assert rec_only.status_code == 200
+            assert any(o.get("provider_job_id") == "rem-1001" for o in rec_only.json()["opportunities"])
+
+    asyncio.run(run())

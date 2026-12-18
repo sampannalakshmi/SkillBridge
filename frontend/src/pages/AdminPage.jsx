@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Mic,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -113,7 +114,10 @@ export default function AdminPage({ section = 'dashboard' }) {
     skills_text: '',
     location: 'Remote',
     eligibility: '',
+    application_url: '',
   });
+  const [syncInfo, setSyncInfo] = useState({ provider_statuses: [], sync_logs: [] });
+  const [syncingJobs, setSyncingJobs] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -124,6 +128,10 @@ export default function AdminPage({ section = 'dashboard' }) {
       if (ov.job_roles?.length && !roleSkillForm.role_id) {
         setRoleSkillForm((p) => ({ ...p, role_id: ov.job_roles[0].id }));
       }
+      if (section === 'opportunities') {
+        const sData = await api.adminGetJobSyncLogs();
+        setSyncInfo(sData);
+      }
     } catch (err) {
       setError(err.message || 'Unable to load admin console.');
     } finally {
@@ -133,7 +141,7 @@ export default function AdminPage({ section = 'dashboard' }) {
 
   useEffect(() => {
     load();
-  }, []);
+  }, [section]);
 
   const runAction = async (fn) => {
     setError('');
@@ -566,7 +574,84 @@ export default function AdminPage({ section = 'dashboard' }) {
 
           {/* 11. Job & Internship Management */}
           {section === 'opportunities' && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="space-y-6">
+              {/* Live Job Providers & Sync Panel */}
+              <div className="card-surface p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-bold text-sm text-slate-900">Live Job Providers & Daily Synchronization</h3>
+                    <p className="text-xs text-slate-500">
+                      Synchronizes authorized public providers (Remotive & Arbeitnow) daily; LinkedIn activates only when official Talent Partner credentials are configured.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncingJobs}
+                    onClick={async () => {
+                      setSyncingJobs(true);
+                      setError('');
+                      try {
+                        await api.adminTriggerJobSync();
+                        await load();
+                      } catch (err) {
+                        setError(err.message || 'Job sync failed.');
+                      } finally {
+                        setSyncingJobs(false);
+                      }
+                    }}
+                    className="btn-primary text-xs py-2"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingJobs ? 'animate-spin' : ''}`} />
+                    {syncingJobs ? 'Syncing Providers...' : 'Sync Live Vacancies Now'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {(syncInfo.provider_statuses || []).map((ps) => (
+                    <div
+                      key={ps.provider}
+                      className={`rounded-lg border px-3 py-2 text-xs ${
+                        ps.configured ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-slate-50 border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <div className="font-semibold">{ps.provider}</div>
+                      <div className="text-[11px]">{ps.configured ? 'Active & Ready' : ps.note}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {syncInfo.sync_logs?.length > 0 && (
+                  <div className="overflow-x-auto border-t border-slate-100 pt-3">
+                    <div className="text-xs font-semibold text-slate-700 mb-2">Recent Synchronization Logs</div>
+                    <table className="w-full text-left text-xs">
+                      <thead className="text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 pr-3">Trigger</th>
+                          <th className="py-2 pr-3">Status</th>
+                          <th className="py-2 pr-3">Providers</th>
+                          <th className="py-2 pr-3">Fetched / New / Updated</th>
+                          <th className="py-2">Completed</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {syncInfo.sync_logs.slice(0, 5).map((log) => (
+                          <tr key={log.id}>
+                            <td className="py-2 pr-3 capitalize">{log.trigger_type}</td>
+                            <td className="py-2 pr-3 font-semibold">{log.status}</td>
+                            <td className="py-2 pr-3">{(log.providers_attempted || []).join(', ') || 'None'}</td>
+                            <td className="py-2 pr-3">
+                              {log.jobs_fetched} / +{log.jobs_inserted} / ~{log.jobs_updated}
+                            </td>
+                            <td className="py-2 text-slate-500">{new Date(log.completed_at).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -580,9 +665,9 @@ export default function AdminPage({ section = 'dashboard' }) {
                       required_skills: oppForm.skills_text.split(',').map((s) => s.trim()).filter(Boolean),
                       location: oppForm.location,
                       eligibility: oppForm.eligibility,
-                      application_url: '',
-                      source_label: 'Sample MVP Listing — Admin Added',
-                      is_sample: true,
+                      application_url: oppForm.application_url,
+                      source_label: oppForm.application_url ? 'Verified Admin Listing' : 'Sample MVP Listing — Admin Added',
+                      is_sample: !oppForm.application_url,
                     });
                     setOppForm({
                       title: '',
@@ -593,6 +678,7 @@ export default function AdminPage({ section = 'dashboard' }) {
                       skills_text: '',
                       location: 'Remote',
                       eligibility: '',
+                      application_url: '',
                     });
                   });
                 }}
@@ -613,22 +699,28 @@ export default function AdminPage({ section = 'dashboard' }) {
                 <input required className="input-field" placeholder="Role Category" value={oppForm.role_category} onChange={(e) => setOppForm((p) => ({ ...p, role_category: e.target.value }))} />
                 <input className="input-field" placeholder="Required skills (comma separated)" value={oppForm.skills_text} onChange={(e) => setOppForm((p) => ({ ...p, skills_text: e.target.value }))} />
                 <input required className="input-field" placeholder="Eligibility" value={oppForm.eligibility} onChange={(e) => setOppForm((p) => ({ ...p, eligibility: e.target.value }))} />
+                <input type="url" className="input-field" placeholder="Original Application URL (https://...)" value={oppForm.application_url} onChange={(e) => setOppForm((p) => ({ ...p, application_url: e.target.value }))} />
                 <textarea required rows={2} className="input-field" placeholder="Description" value={oppForm.description} onChange={(e) => setOppForm((p) => ({ ...p, description: e.target.value }))} />
                 <button type="submit" className="btn-primary w-full text-xs"><Plus className="w-4 h-4" />Add Listing</button>
               </form>
 
-              <div className="lg:col-span-2 card-surface divide-y divide-slate-100">
+              <div className="lg:col-span-2 card-surface divide-y divide-slate-100 max-h-[650px] overflow-y-auto">
                 {data.opportunities.map((o) => (
                   <div key={o.id} className="p-4 flex items-center justify-between gap-3">
                     <div>
-                      <div className="font-semibold text-sm text-slate-900">{o.title} · <span className="text-indigo-700">{o.company}</span></div>
-                      <div className="text-xs text-slate-500">{o.opportunity_type} · {o.location} · {o.source_label}</div>
+                      <div className="font-semibold text-sm text-slate-900">
+                        {o.title} · <span className="text-indigo-700">{o.company}</span>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {o.employment_type || o.opportunity_type} · {o.work_mode || 'Not specified'} · {o.location} · {o.provider_name || o.source_label} · {o.job_status || 'Active'}
+                      </div>
                     </div>
                     <button type="button" onClick={() => runAction(() => api.adminDeleteOpportunity(o.id))} className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg">
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 ))}
+              </div>
               </div>
             </div>
           )}

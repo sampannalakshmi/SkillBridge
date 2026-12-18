@@ -18,7 +18,32 @@ services:
         value: gpt-4o-mini
       - key: AI_BASE_URL
         value: https://api.openai.com/v1
+      - key: LINKEDIN_ACCESS_TOKEN
+        sync: false
+      - key: LINKEDIN_PARTNER_API_URL
+        sync: false
+      - key: JOB_SYNC_CRON_SECRET
+        generateValue: true
+      - key: ENABLE_DAILY_JOB_SYNC
+        value: "true"
       - key: FRONTEND_ORIGIN
         sync: false
       - key: AUTH_SECRET
         generateValue: true
+
+  - type: cron
+    name: skillbridge-daily-job-sync
+    runtime: python
+    rootDir: backend
+    schedule: "0 3 * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -c "from app.services.job_sync_service import run_job_sync; print(run_job_sync('cron'))"
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: LINKEDIN_ACCESS_TOKEN
+        sync: false
+      - key: LINKEDIN_PARTNER_API_URL
+        sync: false

@@ -157,4 +157,6 @@ export const api = {
   adminDeleteProject: (id) => request(`/api/admin/projects/${id}`, { method: 'DELETE' }),
   adminCreateOpportunity: (payload) => request('/api/admin/opportunities', { method: 'POST', body: JSON.stringify(payload) }),
   adminDeleteOpportunity: (id) => request(`/api/admin/opportunities/${id}`, { method: 'DELETE' }),
+  adminTriggerJobSync: () => request('/api/admin/opportunities/sync', { method: 'POST' }),
+  adminGetJobSyncLogs: () => request('/api/admin/opportunities/sync-logs'),
 };

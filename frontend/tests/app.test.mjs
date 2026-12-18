@@ -118,3 +118,22 @@ test('CodingResults keeps hidden test cases private and shows Demo Mode honestly
   assert.ok(crSrc.includes('Demo Mode — Execution Sandbox Not Configured'));
   assert.ok(crSrc.includes('Suggested Concepts to Learn'));
 });
+
+test('OpportunitiesPage renders Live Job Vacancies, DB statistics, evidence badges, and safe Apply Now link', () => {
+  const oppSrc = readSrc('pages/OpportunitiesPage.jsx');
+  assert.ok(oppSrc.includes('title="Jobs & Internships"'));
+  assert.ok(oppSrc.includes('Discover real job opportunities matched to your skills and career goals.'));
+  assert.ok(oppSrc.includes('Total Active Vacancies'));
+  assert.ok(oppSrc.includes('Matching Your Roles'));
+  assert.ok(oppSrc.includes('Internships'));
+  assert.ok(oppSrc.includes('Full-Time Roles'));
+  assert.ok(oppSrc.includes('rel="noopener noreferrer"'));
+  assert.ok(oppSrc.includes('Apply Now'));
+  assert.ok(oppSrc.includes('✓ Validated'));
+});
+
+test('AdminPage exposes Live Job Providers & manual synchronization controls', () => {
+  const adminSrc = readSrc('pages/AdminPage.jsx');
+  assert.ok(adminSrc.includes('Live Job Providers & Daily Synchronization'));
+  assert.ok(adminSrc.includes('Sync Live Vacancies Now'));
+});
