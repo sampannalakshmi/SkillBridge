@@ -1,15 +1,22 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.db_repo import repo
 from app.dependencies import get_current_user, require_student
+from app.services.streak_service import get_independent_streak
 
 router = APIRouter(prefix="/api/progress", tags=["Progress & Dashboard"], dependencies=[Depends(require_student)])
 
 
 @router.get("")
-def get_progress_summary(current_user: dict = Depends(get_current_user)):
+def get_progress_summary(
+    tz_offset: int = Query(default=0, ge=-840, le=840),
+    current_user: dict = Depends(get_current_user),
+):
     student_id = current_user["id"]
-    skills = repo.list_student_skills(student_id)
+    all_skills = repo.list_student_skills(student_id)
+    skills = [s for s in all_skills if s.get("validation_status") == "Assessment-validated"]
+    claimed_skills = repo.list_claimed_skills(student_id)
+    verification_attempts = repo.list_verification_attempts(student_id)
     results = repo.list_assessment_results(student_id)
     unified_attempts = repo.list_unified_attempts(student_id)
     roadmap = repo.get_current_roadmap(student_id)
@@ -114,9 +121,16 @@ def get_progress_summary(current_user: dict = Depends(get_current_user)):
             )
     activities.sort(key=lambda a: a.get("timestamp") or "", reverse=True)
 
+    assessment_streak = get_independent_streak(student_id, "assessment", tz_offset_minutes=tz_offset)
+    project_streak = get_independent_streak(student_id, "project", tz_offset_minutes=tz_offset)
+
     return {
         "skills_count": len(skills),
+        "claimed_skills_count": len([c for c in claimed_skills if c.get("verification_status") != "Verified"]),
         "validated_skills_count": validation_counts.get("Assessment-validated", 0),
+        "assessment_streak": assessment_streak,
+        "project_streak": project_streak,
+        "verification_attempts": verification_attempts[:15],
         "validation_breakdown": validation_counts,
         "category_distribution": [{"category": k, "count": v} for k, v in category_counts.items()],
         "selected_role": selected_role,

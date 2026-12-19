@@ -173,6 +173,24 @@ export default function AssessmentPage() {
         </Link>
       </div>
 
+      {/* Prominent 15-Question Adaptive Skill Verification CTA */}
+      <div className="mb-6 card-surface p-5 border-indigo-200 bg-indigo-50/50 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <ClipboardCheck className="w-5 h-5 text-indigo-600" />
+            <h2 className="text-base font-bold text-slate-900">15-Question Adaptive Skill Verification Tests</h2>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-600">
+            Verify claimed skills (Python, SQL, JavaScript, React, Java, DSA &amp; more) with 15 unique questions
+            (5 Basic · 5 Intermediate · 5 Advanced). Score <strong>75%+</strong> to unlock Verified My Skills &amp; Career Readiness.
+          </p>
+        </div>
+        <Link to={initialSkill ? `/assessment/skill-test?skill=${encodeURIComponent(initialSkill)}` : '/assessment/skill-test'} className="btn-primary text-xs sm:text-sm">
+          Open 15-Question Skill Verification
+          <ArrowRight className="w-4 h-4" />
+        </Link>
+      </div>
+
       {viewTab === 'dashboard' ? (
         <div className="space-y-6">
           {/* Overall Assessment Performance Dashboard */}

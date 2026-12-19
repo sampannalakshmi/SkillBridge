@@ -26,6 +26,7 @@ def list_opportunities(
 ):
     all_items = repo.list_opportunities()
     student_skills = repo.list_student_skills(current_user["id"])
+    claimed_skills = repo.list_claimed_skills(current_user["id"])
     assessment_results = repo.list_assessment_results(current_user["id"])
     roles = repo.list_job_roles()
     all_role_skills = repo.list_role_skills()
@@ -42,6 +43,7 @@ def list_opportunities(
         role_skills_by_role=by_role,
         completed_projects_count=len(completed_projects),
         opportunities=all_items,
+        claimed_skills=claimed_skills,
     )
 
     all_matched = matched_bundle["opportunities"]

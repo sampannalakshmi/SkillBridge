@@ -120,6 +120,10 @@ class LocalSQLiteStore:
                     evidence_source TEXT NOT NULL DEFAULT 'Self-reported',
                     validation_status TEXT NOT NULL DEFAULT 'Self-reported',
                     validated_score REAL NULL,
+                    test_attempt_id TEXT NULL,
+                    correct_answers INTEGER NULL,
+                    total_questions INTEGER NULL,
+                    assessment_date TEXT NULL,
                     last_updated TEXT NOT NULL,
                     UNIQUE(student_id, skill_name)
                 );
@@ -442,9 +446,96 @@ class LocalSQLiteStore:
                     validated_skill INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS claimed_skills (
+                    id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    conversation_id TEXT NULL,
+                    skill_id TEXT NULL,
+                    skill_name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'Programming',
+                    stated_proficiency TEXT NOT NULL DEFAULT 'Beginner',
+                    concepts_known TEXT NOT NULL DEFAULT '[]',
+                    practical_experience TEXT DEFAULT '',
+                    projects_evidence TEXT DEFAULT '',
+                    verification_status TEXT NOT NULL DEFAULT 'Claimed',
+                    latest_attempt_id TEXT NULL,
+                    latest_score REAL NULL,
+                    correct_answers INTEGER NULL,
+                    total_questions INTEGER NULL,
+                    last_assessed_at TEXT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(student_id, skill_name)
+                );
+
+                CREATE TABLE IF NOT EXISTS skill_verification_attempts (
+                    id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    skill_id TEXT NULL,
+                    skill_name TEXT NOT NULL,
+                    stated_proficiency TEXT NOT NULL DEFAULT 'Beginner',
+                    difficulty TEXT NOT NULL DEFAULT 'Beginner',
+                    status TEXT NOT NULL DEFAULT 'in_progress',
+                    total_questions INTEGER NOT NULL DEFAULT 15,
+                    correct_answers INTEGER NOT NULL DEFAULT 0,
+                    incorrect_answers INTEGER NOT NULL DEFAULT 0,
+                    score_percentage REAL NOT NULL DEFAULT 0,
+                    passed INTEGER NOT NULL DEFAULT 0,
+                    verification_status TEXT NOT NULL DEFAULT 'In Progress',
+                    evaluation_mode TEXT NOT NULL DEFAULT 'objective',
+                    questions_snapshot TEXT NOT NULL DEFAULT '[]',
+                    answers_snapshot TEXT NOT NULL DEFAULT '[]',
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS student_question_history (
+                    id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    attempt_id TEXT NOT NULL REFERENCES skill_verification_attempts(id) ON DELETE CASCADE,
+                    skill_name TEXT NOT NULL,
+                    difficulty TEXT NOT NULL,
+                    question_type TEXT NOT NULL,
+                    concept TEXT NOT NULL DEFAULT '',
+                    question_hash TEXT NOT NULL,
+                    normalized_prompt TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS streak_activities (
+                    id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    activity_type TEXT NOT NULL,
+                    related_record_id TEXT NOT NULL,
+                    activity_date TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    UNIQUE(student_id, activity_type, related_record_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS streak_milestones (
+                    id TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    streak_type TEXT NOT NULL,
+                    milestone_days INTEGER NOT NULL,
+                    awarded_at TEXT NOT NULL,
+                    UNIQUE(student_id, streak_type, milestone_days)
+                );
                 """
             )
             # Safe additive column migrations for existing local SQLite databases
+            sk_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(student_skills)").fetchall()
+            }
+            for col_name, col_def in [
+                ("test_attempt_id", "TEXT NULL"),
+                ("correct_answers", "INTEGER NULL"),
+                ("total_questions", "INTEGER NULL"),
+                ("assessment_date", "TEXT NULL"),
+            ]:
+                if col_name not in sk_cols:
+                    conn.execute(f"ALTER TABLE student_skills ADD COLUMN {col_name} {col_def}")
             existing_cols = {
                 row["name"] for row in conn.execute("PRAGMA table_info(coding_questions)").fetchall()
             }

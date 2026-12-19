@@ -2,6 +2,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.config import settings
+from app.database import utc_now_iso
 from app.db_repo import repo
 from app.dependencies import get_current_user, require_student
 from app.schemas.assessments import (
@@ -9,6 +10,8 @@ from app.schemas.assessments import (
     AssessmentSubmitRequest,
     CodingRunOrSubmitRequest,
     CommunicationSubmitRequest,
+    SkillVerificationStartRequest,
+    SkillVerificationSubmitRequest,
     VoiceSubmitRequest,
 )
 from app.services.ai_service import ai_service
@@ -16,6 +19,12 @@ from app.services.assessment_catalog import EMPTY_STARTER_TEMPLATES
 from app.services.assessment_service import compute_validated_proficiency, evaluate_answer
 from app.services.coding_execution_service import evaluate_coding_submission
 from app.services.communication_service import evaluate_voice_transcript, evaluate_written_communication
+from app.services.skill_verification_service import (
+    evaluate_verification_submission,
+    generate_adaptive_15_question_test,
+    sanitize_questions_for_student,
+)
+from app.services.streak_service import record_assessment_activity
 
 router = APIRouter(prefix="/api/assessments", tags=["Assessments"], dependencies=[Depends(require_student)])
 
@@ -223,24 +232,33 @@ def submit_assessment(payload: AssessmentSubmitRequest, current_user: dict = Dep
     )
 
     catalog_match = next((s for s in repo.list_catalog_skills() if s["name"].lower() == assessment["skill_name"].lower()), None)
+    passed_quiz = percentage >= 75.0
     validated_prof = compute_validated_proficiency(assessment["difficulty"], percentage)
-    repo.upsert_student_skill(
-        current_user["id"],
-        {
-            "skill_name": assessment["skill_name"],
-            "category": catalog_match["category"] if catalog_match else "Programming",
-            "proficiency": validated_prof,
-            "evidence_source": "Assessment-validated",
-            "validation_status": "Assessment-validated",
-            "validated_score": percentage,
-        },
-    )
+    if passed_quiz:
+        repo.upsert_student_skill(
+            current_user["id"],
+            {
+                "skill_name": assessment["skill_name"],
+                "skill_id": catalog_match["id"] if catalog_match else None,
+                "category": catalog_match["category"] if catalog_match else "Programming",
+                "proficiency": validated_prof,
+                "evidence_source": "Assessment-validated",
+                "validation_status": "Assessment-validated",
+                "validated_score": percentage,
+                "assessment_date": utc_now_iso(),
+            },
+        )
+        updated_status = "Assessment-validated"
+    else:
+        updated_status = "Not Verified"
+
+    record_assessment_activity(current_user["id"], result["id"])
 
     return {
         "result": result,
         "answers": answer_results,
-        "updated_skill_status": "Assessment-validated",
-        "validated_proficiency": validated_prof,
+        "updated_skill_status": updated_status,
+        "validated_proficiency": validated_prof if passed_quiz else None,
     }
 
 
@@ -541,6 +559,8 @@ def submit_coding_solution(payload: CodingRunOrSubmitRequest, current_user: dict
         skill_evidences=skill_evidences,
     )
 
+    record_assessment_activity(current_user["id"], sub["id"])
+
     return {
         **eval_out,
         "submission": sub,
@@ -637,6 +657,8 @@ def submit_communication_response(payload: CommunicationSubmitRequest, current_u
         ],
     )
 
+    record_assessment_activity(current_user["id"], saved_bundle["attempt"]["id"])
+
     return {
         "attempt_id": saved_bundle["attempt"]["id"],
         "question": q,
@@ -728,6 +750,8 @@ def submit_voice_transcript(payload: VoiceSubmitRequest, current_user: dict = De
             }
         ],
     )
+
+    record_assessment_activity(current_user["id"], saved_bundle["attempt"]["id"])
 
     return {
         "attempt_id": saved_bundle["attempt"]["id"],
@@ -847,3 +871,226 @@ def get_skill_performance(current_user: dict = Depends(get_current_user)):
     evidences = repo.list_skill_evidence(current_user["id"])
     skills = repo.list_student_skills(current_user["id"])
     return {"skill_evidence": evidences, "student_skills": skills}
+
+
+# =====================================================================
+# 15-Question Adaptive Unique Skill Verification Test Endpoints
+# =====================================================================
+@router.post("/skill-test/start")
+def start_skill_verification_test(
+    payload: SkillVerificationStartRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    student_id = current_user["id"]
+    skill_name = payload.skill_name.strip()
+    catalog_match = next((c for c in repo.list_catalog_skills() if c["name"].lower() == skill_name.lower()), None)
+    canonical_name = catalog_match["name"] if catalog_match else skill_name
+
+    # Retrieve prior question history & completed attempts to prevent repeated questions on retakes
+    prior_history = repo.list_student_question_history(student_id, canonical_name)
+    completed_attempts = repo.list_completed_verification_attempts_with_answers(student_id, canonical_name)
+
+    generated = generate_adaptive_15_question_test(
+        skill_name=canonical_name,
+        prior_history=prior_history,
+        completed_attempts=completed_attempts,
+    )
+
+    existing_claim = repo.get_claimed_skill_by_name(student_id, canonical_name)
+    # Ensure claimed skill record exists without marking Verified or adjusting test standard
+    repo.upsert_claimed_skill(
+        student_id,
+        {
+            "skill_id": catalog_match["id"] if catalog_match else None,
+            "skill_name": canonical_name,
+            "category": catalog_match["category"] if catalog_match else "Programming",
+            "stated_proficiency": existing_claim.get("stated_proficiency", "Beginner") if existing_claim else "Beginner",
+        },
+        allow_status_update=False,
+    )
+
+    attempt = repo.create_verification_attempt(
+        {
+            "student_id": student_id,
+            "skill_id": catalog_match["id"] if catalog_match else None,
+            "skill_name": canonical_name,
+            "stated_proficiency": "Standardized",
+            "difficulty": "Standardized (5 Basic / 5 Int / 5 Adv)",
+            "total_questions": len(generated["questions"]),
+            "evaluation_mode": generated["generation_mode"],
+            "questions_snapshot": generated["questions"],
+        }
+    )
+
+    repo.record_student_question_history(
+        student_id=student_id,
+        attempt_id=attempt["id"],
+        skill_name=canonical_name,
+        entries=generated["history_entries"],
+    )
+
+    return {
+        "attempt": {
+            "id": attempt["id"],
+            "skill_id": attempt.get("skill_id"),
+            "skill_name": attempt["skill_name"],
+            "assessment_standard": "Standardized (5 Basic, 5 Intermediate, 5 Advanced)",
+            "status": attempt["status"],
+            "total_questions": attempt["total_questions"],
+            "passing_threshold": 75.0,
+            "min_correct_required": 12,
+            "attempt_number": generated["attempt_number"],
+            "generation_mode": generated["generation_mode"],
+            "mode_notice": generated["mode_notice"],
+            "adaptive_focus": generated["adaptive_focus"],
+            "started_at": attempt["started_at"],
+        },
+        "questions": sanitize_questions_for_student(generated["questions"]),
+    }
+
+
+@router.post("/skill-test/submit")
+def submit_skill_verification_test(
+    payload: SkillVerificationSubmitRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    student_id = current_user["id"]
+    attempt = repo.get_verification_attempt(payload.attempt_id, student_id)
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Verification test attempt not found.")
+    if attempt.get("status") == "completed":
+        raise HTTPException(status_code=400, detail="This verification test attempt has already been submitted.")
+
+    questions_snapshot = attempt.get("questions_snapshot") or []
+    submitted_answers = [a.model_dump() for a in payload.answers]
+
+    eval_out = evaluate_verification_submission(
+        questions_snapshot=questions_snapshot,
+        submitted_answers=submitted_answers,
+    )
+
+    completed_attempt = repo.complete_verification_attempt(attempt["id"], student_id, eval_out)
+    now_iso = completed_attempt.get("completed_at") if completed_attempt else utc_now_iso()
+    skill_name = attempt["skill_name"]
+    catalog_match = next((c for c in repo.list_catalog_skills() if c["name"].lower() == skill_name.lower()), None)
+    skill_id = attempt.get("skill_id") or (catalog_match["id"] if catalog_match else None)
+    category = catalog_match["category"] if catalog_match else "Programming"
+
+    existing_claim = repo.get_claimed_skill_by_name(student_id, skill_name)
+    # Update Claimed Skills record with verification status (Verified if >= 75%, else Not Verified)
+    repo.upsert_claimed_skill(
+        student_id,
+        {
+            "skill_id": skill_id,
+            "skill_name": skill_name,
+            "category": category,
+            "stated_proficiency": existing_claim.get("stated_proficiency", "Beginner") if existing_claim else "Beginner",
+            "verification_status": eval_out["verification_status"],
+            "latest_attempt_id": attempt["id"],
+            "latest_score": eval_out["score_percentage"],
+            "correct_answers": eval_out["correct_answers"],
+            "total_questions": eval_out["total_questions"],
+            "last_assessed_at": now_iso,
+        },
+        allow_status_update=True,
+    )
+
+    # IMPORTANT: Only add/update Verified My Skills (student_skills) when score >= 75% (passed == True).
+    my_skills_updated = False
+    verified_skill_row = None
+    if eval_out["passed"]:
+        verified_skill_row = repo.upsert_student_skill(
+            student_id,
+            {
+                "skill_id": skill_id,
+                "skill_name": skill_name,
+                "category": category,
+                "proficiency": eval_out["validated_proficiency"] or "Intermediate",
+                "practical_experience": f"Passed {skill_name} standardized 15-question verification test ({eval_out['correct_answers']}/{eval_out['total_questions']} = {eval_out['score_percentage']}%).",
+                "evidence_source": "Assessment-validated",
+                "validation_status": "Assessment-validated",
+                "validated_score": eval_out["score_percentage"],
+                "test_attempt_id": attempt["id"],
+                "correct_answers": eval_out["correct_answers"],
+                "total_questions": eval_out["total_questions"],
+                "assessment_date": now_iso,
+            },
+        )
+        my_skills_updated = True
+
+    record_assessment_activity(student_id, attempt["id"])
+
+    return {
+        "attempt_id": attempt["id"],
+        "skill_id": skill_id,
+        "skill_name": skill_name,
+        "assessment_standard": "Standardized (5 Basic, 5 Intermediate, 5 Advanced)",
+        "total_questions": eval_out["total_questions"],
+        "correct_answers": eval_out["correct_answers"],
+        "incorrect_answers": eval_out["incorrect_answers"],
+        "score_percentage": eval_out["score_percentage"],
+        "passing_threshold": eval_out["passing_threshold"],
+        "passed": eval_out["passed"],
+        "pass_status": eval_out["pass_status"],
+        "verification_status": eval_out["verification_status"],
+        "validated_proficiency": eval_out["validated_proficiency"],
+        "my_skills_updated": my_skills_updated,
+        "verified_skill": verified_skill_row,
+        "evaluation_mode": eval_out["evaluation_mode"],
+        "level_breakdown": eval_out["level_breakdown"],
+        "weak_concepts_identified": eval_out["weak_concepts_identified"],
+        "assessment_date": now_iso,
+        "question_results": eval_out["question_results"],
+    }
+
+
+@router.get("/skill-test/attempts")
+def list_skill_verification_attempts(
+    skill_name: Optional[str] = Query(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    attempts = repo.list_verification_attempts(current_user["id"], skill_name=skill_name)
+    return {"attempts": attempts}
+
+
+@router.get("/skill-test/attempts/{attempt_id}")
+def get_skill_verification_attempt_detail(
+    attempt_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    attempt = repo.get_verification_attempt(attempt_id, current_user["id"])
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Verification attempt not found.")
+    if attempt.get("status") != "completed":
+        # Never leak answers before submission
+        return {
+            "attempt": {
+                "id": attempt["id"],
+                "skill_name": attempt["skill_name"],
+                "stated_proficiency": attempt["stated_proficiency"],
+                "status": attempt["status"],
+                "total_questions": attempt["total_questions"],
+                "started_at": attempt["started_at"],
+            },
+            "questions": sanitize_questions_for_student(attempt.get("questions_snapshot") or []),
+        }
+    return {
+        "attempt": {
+            "id": attempt["id"],
+            "skill_id": attempt.get("skill_id"),
+            "skill_name": attempt["skill_name"],
+            "stated_proficiency": attempt["stated_proficiency"],
+            "status": attempt["status"],
+            "total_questions": attempt["total_questions"],
+            "correct_answers": attempt["correct_answers"],
+            "incorrect_answers": attempt["incorrect_answers"],
+            "score_percentage": attempt["score_percentage"],
+            "passed": attempt["passed"],
+            "pass_status": "PASSED" if attempt["passed"] else "FAILED",
+            "verification_status": attempt["verification_status"],
+            "evaluation_mode": attempt["evaluation_mode"],
+            "started_at": attempt["started_at"],
+            "completed_at": attempt["completed_at"],
+            "question_results": attempt.get("answers_snapshot") or [],
+        }
+    }

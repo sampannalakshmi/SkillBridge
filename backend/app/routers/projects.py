@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.db_repo import repo
 from app.dependencies import get_current_user, require_student
 from app.schemas.projects import ProjectCompleteRequest
+from app.services.streak_service import record_project_activity
 
 router = APIRouter(prefix="/api/projects", tags=["Projects"], dependencies=[Depends(require_student)])
 
@@ -95,4 +96,9 @@ def complete_project(payload: ProjectCompleteRequest, current_user: dict = Depen
                     },
                 )
 
-    return {"student_project": saved}
+    # Record independent Project Submission Streak ONLY on submitted or completed projects (NOT drafts / in_progress)
+    project_streak = None
+    if payload.status in ("submitted", "completed"):
+        project_streak = record_project_activity(current_user["id"], f"{saved['id']}:{saved.get('completed_at', '')}")
+
+    return {"student_project": saved, **({"project_streak": project_streak} if project_streak else {})}

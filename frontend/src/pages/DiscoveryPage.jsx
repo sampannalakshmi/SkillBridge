@@ -133,7 +133,9 @@ export default function DiscoveryPage() {
     try {
       const res = await api.generateSkillProfile(activeConv.id, true);
       setGeneratedProfile(res);
-      setStatusNote('Structured skill profile extracted and saved! Review or validate your skills anytime.');
+      setStatusNote(
+        'Claimed skills identified! Complete each 15-question verification test (75% pass) to add them to My Skills & Career Recommendations.'
+      );
     } catch (err) {
       setError(err.message || 'Could not generate skill profile yet.');
     } finally {
@@ -345,49 +347,72 @@ export default function DiscoveryPage() {
             </form>
           </div>
 
-          {/* Generated Structured Skill Profile Preview */}
+          {/* Identified Claimed Skills (Pending Verification) */}
           {generatedProfile && (
             <div className="card-surface p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Generated Structured Skill Profile</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">{generatedProfile.profile.summary}</p>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Identified Claimed Skills (Verification Required)
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">{generatedProfile.profile.summary}</p>
                 </div>
                 <div className="flex gap-2">
-                  <Link to="/skills" className="btn-secondary text-xs py-2">Edit in Skill Profile</Link>
-                  <Link to="/assessment" className="btn-primary text-xs py-2">Validate with Assessment</Link>
+                  <Link to="/skills" className="btn-secondary text-xs py-2">View My Skills</Link>
+                  <Link to="/career-roles" className="btn-secondary text-xs py-2">Career Readiness</Link>
                 </div>
               </div>
 
-              {generatedProfile.profile.skills.length === 0 ? (
+              {(generatedProfile.claimed_skills || generatedProfile.profile.skills || []).length === 0 ? (
                 <p className="text-sm text-slate-600">
-                  No specific technical skills were detected yet. Try mentioning programming languages, tools, or projects in the chat.
+                  No specific technical skills were detected yet. Try mentioning programming languages, SQL, tools, or projects in the chat.
                 </p>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {generatedProfile.profile.skills.map((sk) => (
-                    <div key={sk.skill_name} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900">{sk.skill_name}</span>
-                        <Badge variant={sk.validation_status}>{sk.validation_status}</Badge>
-                      </div>
-                      <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-600">
-                        <span>{sk.category}</span>
-                        <span>·</span>
-                        <Badge variant={sk.proficiency}>{sk.proficiency}</Badge>
-                      </div>
-                      {sk.concepts_known?.length > 0 && (
-                        <div className="mt-2 text-xs text-slate-600">
-                          <span className="font-medium">Concepts:</span> {sk.concepts_known.join(', ')}
+                  {(generatedProfile.claimed_skills?.length
+                    ? generatedProfile.claimed_skills
+                    : generatedProfile.profile.skills
+                  ).map((sk) => {
+                    const name = sk.skill_name;
+                    const prof = sk.stated_proficiency || sk.proficiency || 'Beginner';
+                    const vStatus = sk.verification_status || 'Claimed';
+                    const testHref =
+                      sk.assessment_route ||
+                      `/assessment/skill-test?skill=${encodeURIComponent(name)}`;
+                    return (
+                      <div key={name} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900">{name}</span>
+                            <Badge variant={vStatus}>{vStatus}</Badge>
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-600">
+                            <span>{sk.category}</span>
+                            <span>·</span>
+                            <Badge variant={prof}>Stated: {prof}</Badge>
+                          </div>
+                          {sk.concepts_known?.length > 0 && (
+                            <div className="mt-2 text-xs text-slate-600">
+                              <span className="font-medium">Concepts:</span> {sk.concepts_known.join(', ')}
+                            </div>
+                          )}
+                          {sk.projects_evidence && (
+                            <div className="mt-1 text-xs text-slate-600">
+                              <span className="font-medium">Evidence:</span> {sk.projects_evidence}
+                            </div>
+                          )}
                         </div>
-                      )}
-                      {sk.projects_evidence && (
-                        <div className="mt-1 text-xs text-slate-600">
-                          <span className="font-medium">Evidence:</span> {sk.projects_evidence}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+
+                        <Link to={testHref} className="btn-primary text-xs py-2 w-full justify-center">
+                          {vStatus === 'Not Verified'
+                            ? `Retake ${name} Assessment`
+                            : vStatus === 'Verified'
+                            ? `${name} Verified — Retake Test`
+                            : `Take ${name} Assessment`}
+                        </Link>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

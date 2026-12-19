@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # --- Existing Quiz Schemas (preserved for backward compatibility) ---
@@ -80,3 +80,19 @@ class VoiceEvaluationOutput(BaseModel):
     improved_example: str
     next_practice_question: str
     summary: str
+
+
+# --- Standardized 15-Question Skill Verification Test Schemas ---
+class SkillVerificationStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    skill_name: str = Field(..., min_length=1, max_length=100)
+
+
+class SkillVerificationAnswerItem(BaseModel):
+    question_id: str
+    answer_text: str = Field(default="", max_length=20000)
+
+
+class SkillVerificationSubmitRequest(BaseModel):
+    attempt_id: str
+    answers: List[SkillVerificationAnswerItem] = Field(..., min_length=1, max_length=30)

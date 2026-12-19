@@ -209,6 +209,11 @@ class Repo:
     def upsert_student_skill(self, student_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         now = utc_now_iso()
         skill_name = data["skill_name"].strip()
+        skill_id = data.get("skill_id")
+        if not skill_id:
+            cat_match = next((c for c in self.list_catalog_skills() if c["name"].lower() == skill_name.lower()), None)
+            skill_id = cat_match["id"] if cat_match else None
+
         existing = self.get_student_skill_by_name(student_id, skill_name)
         if existing:
             # Never downgrade an Assessment-validated skill back to Self-reported automatically
@@ -216,6 +221,7 @@ class Repo:
             if existing["validation_status"] == "Assessment-validated" and new_status != "Assessment-validated":
                 new_status = "Assessment-validated"
             updates = {
+                "skill_id": skill_id or existing.get("skill_id"),
                 "category": data.get("category", existing["category"]),
                 "proficiency": data.get("proficiency", existing["proficiency"]),
                 "concepts_known": data.get("concepts_known", existing["concepts_known"]),
@@ -224,6 +230,10 @@ class Repo:
                 "evidence_source": data.get("evidence_source", new_status),
                 "validation_status": new_status,
                 "validated_score": data.get("validated_score", existing.get("validated_score")),
+                "test_attempt_id": data.get("test_attempt_id", existing.get("test_attempt_id")),
+                "correct_answers": data.get("correct_answers", existing.get("correct_answers")),
+                "total_questions": data.get("total_questions", existing.get("total_questions")),
+                "assessment_date": data.get("assessment_date", existing.get("assessment_date")),
                 "last_updated": now,
             }
             return self.update_student_skill(existing["id"], student_id, updates)  # type: ignore[return-value]
@@ -231,6 +241,7 @@ class Repo:
         if _is_supabase():
             payload = {
                 "student_id": student_id,
+                "skill_id": skill_id,
                 "skill_name": skill_name,
                 "category": data.get("category", "Programming"),
                 "proficiency": data.get("proficiency", "Beginner"),
@@ -240,6 +251,10 @@ class Repo:
                 "evidence_source": data.get("evidence_source", "Self-reported"),
                 "validation_status": data.get("validation_status", "Self-reported"),
                 "validated_score": data.get("validated_score"),
+                "test_attempt_id": data.get("test_attempt_id"),
+                "correct_answers": data.get("correct_answers"),
+                "total_questions": data.get("total_questions"),
+                "assessment_date": data.get("assessment_date"),
                 "last_updated": now,
             }
             return supabase_client.insert("student_skills", payload)  # type: ignore[union-attr]
@@ -248,12 +263,13 @@ class Repo:
         local_store.execute(
             """
             INSERT INTO student_skills
-            (id, student_id, skill_name, category, proficiency, concepts_known, practical_experience, projects_evidence, evidence_source, validation_status, validated_score, last_updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, student_id, skill_id, skill_name, category, proficiency, concepts_known, practical_experience, projects_evidence, evidence_source, validation_status, validated_score, test_attempt_id, correct_answers, total_questions, assessment_date, last_updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 ssid,
                 student_id,
+                skill_id,
                 skill_name,
                 data.get("category", "Programming"),
                 data.get("proficiency", "Beginner"),
@@ -263,6 +279,10 @@ class Repo:
                 data.get("evidence_source", "Self-reported"),
                 data.get("validation_status", "Self-reported"),
                 data.get("validated_score"),
+                data.get("test_attempt_id"),
+                data.get("correct_answers"),
+                data.get("total_questions"),
+                data.get("assessment_date"),
                 now,
             ),
         )
@@ -288,7 +308,21 @@ class Repo:
             )
             return rows[0] if rows else None
 
-        fields = ["category", "proficiency", "concepts_known", "practical_experience", "projects_evidence", "evidence_source", "validation_status", "validated_score"]
+        fields = [
+            "skill_id",
+            "category",
+            "proficiency",
+            "concepts_known",
+            "practical_experience",
+            "projects_evidence",
+            "evidence_source",
+            "validation_status",
+            "validated_score",
+            "test_attempt_id",
+            "correct_answers",
+            "total_questions",
+            "assessment_date",
+        ]
         sets, vals = [], []
         for f in fields:
             if f in updates and updates[f] is not None:
@@ -1530,6 +1564,467 @@ class Repo:
             "SELECT * FROM assessment_skill_evidence WHERE student_id = ? ORDER BY created_at DESC",
             (student_id,),
             bool_fields=["validated_skill"],
+        )
+
+    # --- Claimed Skills & 15-Question Verification Attempts ---
+    def list_claimed_skills(self, student_id: str) -> List[Dict[str, Any]]:
+        if _is_supabase():
+            return supabase_client.select("claimed_skills", {"student_id": f"eq.{student_id}"}, order="updated_at.desc")  # type: ignore[union-attr]
+        return local_store.fetch_all(
+            "SELECT * FROM claimed_skills WHERE student_id = ? ORDER BY updated_at DESC",
+            (student_id,),
+            json_fields=["concepts_known"],
+        )
+
+    def get_claimed_skill_by_name(self, student_id: str, skill_name: str) -> Optional[Dict[str, Any]]:
+        if _is_supabase():
+            rows = supabase_client.select("claimed_skills", {"student_id": f"eq.{student_id}", "skill_name": f"ilike.{skill_name}"})  # type: ignore[union-attr]
+            return rows[0] if rows else None
+        return local_store.fetch_one(
+            "SELECT * FROM claimed_skills WHERE student_id = ? AND lower(skill_name) = lower(?)",
+            (student_id, skill_name),
+            json_fields=["concepts_known"],
+        )
+
+    def upsert_claimed_skill(self, student_id: str, data: Dict[str, Any], allow_status_update: bool = False) -> Dict[str, Any]:
+        """Creates or updates a claimed skill without duplicate rows per (student_id, skill_name).
+        By default never upgrades verification_status to 'Verified' unless allow_status_update=True (from backend grader).
+        """
+        now = utc_now_iso()
+        skill_name = data["skill_name"].strip()
+        skill_id = data.get("skill_id")
+        if not skill_id:
+            cat_match = next((c for c in self.list_catalog_skills() if c["name"].lower() == skill_name.lower()), None)
+            skill_id = cat_match["id"] if cat_match else None
+
+        existing = self.get_claimed_skill_by_name(student_id, skill_name)
+        if existing:
+            next_status = existing.get("verification_status", "Claimed")
+            if allow_status_update and data.get("verification_status"):
+                # Keep Verified if already verified and no new verification passed? Wait: on retake failure keep historical attempts,
+                # update verification_status to Verified on pass or Not Verified if not previously Verified.
+                if next_status == "Verified" and data["verification_status"] == "Not Verified":
+                    next_status = "Verified"
+                else:
+                    next_status = data["verification_status"]
+
+            merged_concepts = list(dict.fromkeys([*(existing.get("concepts_known") or []), *(data.get("concepts_known") or [])]))
+            if _is_supabase():
+                payload = {
+                    "skill_id": skill_id or existing.get("skill_id"),
+                    "conversation_id": data.get("conversation_id") or existing.get("conversation_id"),
+                    "category": data.get("category", existing["category"]),
+                    "stated_proficiency": data.get("stated_proficiency", existing["stated_proficiency"]),
+                    "concepts_known": merged_concepts,
+                    "practical_experience": data.get("practical_experience", existing.get("practical_experience", "")),
+                    "projects_evidence": data.get("projects_evidence", existing.get("projects_evidence", "")),
+                    "verification_status": next_status,
+                    "latest_attempt_id": data.get("latest_attempt_id", existing.get("latest_attempt_id")),
+                    "latest_score": data.get("latest_score", existing.get("latest_score")),
+                    "correct_answers": data.get("correct_answers", existing.get("correct_answers")),
+                    "total_questions": data.get("total_questions", existing.get("total_questions")),
+                    "last_assessed_at": data.get("last_assessed_at", existing.get("last_assessed_at")),
+                    "updated_at": now,
+                }
+                rows = supabase_client.update("claimed_skills", {"id": f"eq.{existing['id']}", "student_id": f"eq.{student_id}"}, payload)  # type: ignore[union-attr]
+                return rows[0] if rows else existing
+
+            local_store.execute(
+                """
+                UPDATE claimed_skills SET
+                    skill_id = ?, conversation_id = ?, category = ?, stated_proficiency = ?, concepts_known = ?,
+                    practical_experience = ?, projects_evidence = ?, verification_status = ?, latest_attempt_id = ?,
+                    latest_score = ?, correct_answers = ?, total_questions = ?, last_assessed_at = ?, updated_at = ?
+                WHERE id = ? AND student_id = ?
+                """,
+                (
+                    skill_id or existing.get("skill_id"),
+                    data.get("conversation_id") or existing.get("conversation_id"),
+                    data.get("category", existing["category"]),
+                    data.get("stated_proficiency", existing["stated_proficiency"]),
+                    json.dumps(merged_concepts),
+                    data.get("practical_experience", existing.get("practical_experience", "")),
+                    data.get("projects_evidence", existing.get("projects_evidence", "")),
+                    next_status,
+                    data.get("latest_attempt_id", existing.get("latest_attempt_id")),
+                    data.get("latest_score", existing.get("latest_score")),
+                    data.get("correct_answers", existing.get("correct_answers")),
+                    data.get("total_questions", existing.get("total_questions")),
+                    data.get("last_assessed_at", existing.get("last_assessed_at")),
+                    now,
+                    existing["id"],
+                    student_id,
+                ),
+            )
+            return local_store.fetch_one("SELECT * FROM claimed_skills WHERE id = ?", (existing["id"],), json_fields=["concepts_known"])  # type: ignore[return-value]
+
+        status_val = data.get("verification_status", "Claimed") if allow_status_update else "Claimed"
+        if _is_supabase():
+            return supabase_client.insert(  # type: ignore[union-attr]
+                "claimed_skills",
+                {
+                    "student_id": student_id,
+                    "conversation_id": data.get("conversation_id"),
+                    "skill_id": skill_id,
+                    "skill_name": skill_name,
+                    "category": data.get("category", "Programming"),
+                    "stated_proficiency": data.get("stated_proficiency", "Beginner"),
+                    "concepts_known": data.get("concepts_known", []),
+                    "practical_experience": data.get("practical_experience", ""),
+                    "projects_evidence": data.get("projects_evidence", ""),
+                    "verification_status": status_val,
+                    "latest_attempt_id": data.get("latest_attempt_id"),
+                    "latest_score": data.get("latest_score"),
+                    "correct_answers": data.get("correct_answers"),
+                    "total_questions": data.get("total_questions"),
+                    "last_assessed_at": data.get("last_assessed_at"),
+                },
+            )
+
+        csid = str(uuid.uuid4())
+        local_store.execute(
+            """
+            INSERT INTO claimed_skills
+            (id, student_id, conversation_id, skill_id, skill_name, category, stated_proficiency, concepts_known, practical_experience, projects_evidence, verification_status, latest_attempt_id, latest_score, correct_answers, total_questions, last_assessed_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                csid,
+                student_id,
+                data.get("conversation_id"),
+                skill_id,
+                skill_name,
+                data.get("category", "Programming"),
+                data.get("stated_proficiency", "Beginner"),
+                json.dumps(data.get("concepts_known", [])),
+                data.get("practical_experience", ""),
+                data.get("projects_evidence", ""),
+                status_val,
+                data.get("latest_attempt_id"),
+                data.get("latest_score"),
+                data.get("correct_answers"),
+                data.get("total_questions"),
+                data.get("last_assessed_at"),
+                now,
+                now,
+            ),
+        )
+        return local_store.fetch_one("SELECT * FROM claimed_skills WHERE id = ?", (csid,), json_fields=["concepts_known"])  # type: ignore[return-value]
+
+    def delete_claimed_skill(self, claimed_id: str, student_id: str) -> int:
+        if _is_supabase():
+            supabase_client.delete("claimed_skills", {"id": f"eq.{claimed_id}", "student_id": f"eq.{student_id}"})  # type: ignore[union-attr]
+            return 1
+        return local_store.execute("DELETE FROM claimed_skills WHERE id = ? AND student_id = ?", (claimed_id, student_id))
+
+    def create_verification_attempt(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        now = utc_now_iso()
+        skill_name = data["skill_name"].strip()
+        skill_id = data.get("skill_id")
+        if not skill_id:
+            cat_match = next((c for c in self.list_catalog_skills() if c["name"].lower() == skill_name.lower()), None)
+            skill_id = cat_match["id"] if cat_match else None
+
+        if _is_supabase():
+            return supabase_client.insert(  # type: ignore[union-attr]
+                "skill_verification_attempts",
+                {
+                    "student_id": data["student_id"],
+                    "skill_id": skill_id,
+                    "skill_name": skill_name,
+                    "stated_proficiency": data.get("stated_proficiency", "Beginner"),
+                    "difficulty": data.get("difficulty", "Beginner"),
+                    "status": "in_progress",
+                    "total_questions": data.get("total_questions", 15),
+                    "evaluation_mode": data.get("evaluation_mode", "curated_adaptive"),
+                    "questions_snapshot": data["questions_snapshot"],
+                    "answers_snapshot": [],
+                },
+            )
+
+        aid = str(uuid.uuid4())
+        local_store.execute(
+            """
+            INSERT INTO skill_verification_attempts
+            (id, student_id, skill_id, skill_name, stated_proficiency, difficulty, status, total_questions, correct_answers, incorrect_answers, score_percentage, passed, verification_status, evaluation_mode, questions_snapshot, answers_snapshot, started_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'in_progress', ?, 0, 0, 0, 0, 'In Progress', ?, ?, '[]', ?)
+            """,
+            (
+                aid,
+                data["student_id"],
+                skill_id,
+                skill_name,
+                data.get("stated_proficiency", "Beginner"),
+                data.get("difficulty", "Beginner"),
+                data.get("total_questions", 15),
+                data.get("evaluation_mode", "curated_adaptive"),
+                json.dumps(data["questions_snapshot"]),
+                now,
+            ),
+        )
+        return local_store.fetch_one(
+            "SELECT * FROM skill_verification_attempts WHERE id = ?",
+            (aid,),
+            json_fields=["questions_snapshot", "answers_snapshot"],
+            bool_fields=["passed"],
+        )  # type: ignore[return-value]
+
+    def get_verification_attempt(self, attempt_id: str, student_id: str) -> Optional[Dict[str, Any]]:
+        if _is_supabase():
+            rows = supabase_client.select("skill_verification_attempts", {"id": f"eq.{attempt_id}", "student_id": f"eq.{student_id}"})  # type: ignore[union-attr]
+            return rows[0] if rows else None
+        return local_store.fetch_one(
+            "SELECT * FROM skill_verification_attempts WHERE id = ? AND student_id = ?",
+            (attempt_id, student_id),
+            json_fields=["questions_snapshot", "answers_snapshot"],
+            bool_fields=["passed"],
+        )
+
+    def complete_verification_attempt(self, attempt_id: str, student_id: str, results: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        now = utc_now_iso()
+        if _is_supabase():
+            rows = supabase_client.update(  # type: ignore[union-attr]
+                "skill_verification_attempts",
+                {"id": f"eq.{attempt_id}", "student_id": f"eq.{student_id}"},
+                {
+                    "status": "completed",
+                    "correct_answers": results["correct_answers"],
+                    "incorrect_answers": results["incorrect_answers"],
+                    "score_percentage": results["score_percentage"],
+                    "passed": results["passed"],
+                    "verification_status": results["verification_status"],
+                    "evaluation_mode": results["evaluation_mode"],
+                    "answers_snapshot": results["question_results"],
+                    "completed_at": now,
+                },
+            )
+            return rows[0] if rows else None
+
+        local_store.execute(
+            """
+            UPDATE skill_verification_attempts SET
+                status = 'completed',
+                correct_answers = ?,
+                incorrect_answers = ?,
+                score_percentage = ?,
+                passed = ?,
+                verification_status = ?,
+                evaluation_mode = ?,
+                answers_snapshot = ?,
+                completed_at = ?
+            WHERE id = ? AND student_id = ?
+            """,
+            (
+                results["correct_answers"],
+                results["incorrect_answers"],
+                results["score_percentage"],
+                1 if results["passed"] else 0,
+                results["verification_status"],
+                results["evaluation_mode"],
+                json.dumps(results["question_results"]),
+                now,
+                attempt_id,
+                student_id,
+            ),
+        )
+        return self.get_verification_attempt(attempt_id, student_id)
+
+    def list_verification_attempts(self, student_id: str, skill_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        if _is_supabase():
+            filters: Dict[str, str] = {"student_id": f"eq.{student_id}"}
+            if skill_name:
+                filters["skill_name"] = f"ilike.{skill_name}"
+            return supabase_client.select("skill_verification_attempts", filters, order="started_at.desc")  # type: ignore[union-attr]
+
+        if skill_name:
+            return local_store.fetch_all(
+                "SELECT id, student_id, skill_id, skill_name, stated_proficiency, difficulty, status, total_questions, correct_answers, incorrect_answers, score_percentage, passed, verification_status, evaluation_mode, started_at, completed_at FROM skill_verification_attempts WHERE student_id = ? AND lower(skill_name) = lower(?) ORDER BY started_at DESC",
+                (student_id, skill_name),
+                bool_fields=["passed"],
+            )
+        return local_store.fetch_all(
+            "SELECT id, student_id, skill_id, skill_name, stated_proficiency, difficulty, status, total_questions, correct_answers, incorrect_answers, score_percentage, passed, verification_status, evaluation_mode, started_at, completed_at FROM skill_verification_attempts WHERE student_id = ? ORDER BY started_at DESC",
+            (student_id,),
+            bool_fields=["passed"],
+        )
+
+    def list_completed_verification_attempts_with_answers(self, student_id: str, skill_name: str) -> List[Dict[str, Any]]:
+        if _is_supabase():
+            return supabase_client.select(  # type: ignore[union-attr]
+                "skill_verification_attempts",
+                {"student_id": f"eq.{student_id}", "skill_name": f"ilike.{skill_name}", "status": "eq.completed"},
+                order="started_at.desc",
+            )
+        return local_store.fetch_all(
+            "SELECT * FROM skill_verification_attempts WHERE student_id = ? AND lower(skill_name) = lower(?) AND status = 'completed' ORDER BY started_at DESC",
+            (student_id, skill_name),
+            json_fields=["questions_snapshot", "answers_snapshot"],
+            bool_fields=["passed"],
+        )
+
+    def list_student_question_history(self, student_id: str, skill_name: str) -> List[Dict[str, Any]]:
+        if _is_supabase():
+            return supabase_client.select(  # type: ignore[union-attr]
+                "student_question_history",
+                {"student_id": f"eq.{student_id}", "skill_name": f"ilike.{skill_name}"},
+                order="created_at.desc",
+            )
+        return local_store.fetch_all(
+            "SELECT * FROM student_question_history WHERE student_id = ? AND lower(skill_name) = lower(?) ORDER BY created_at DESC",
+            (student_id, skill_name),
+        )
+
+    def record_student_question_history(
+        self,
+        student_id: str,
+        attempt_id: str,
+        skill_name: str,
+        entries: List[Dict[str, Any]],
+    ) -> None:
+        now = utc_now_iso()
+        for e in entries:
+            if _is_supabase():
+                supabase_client.insert(  # type: ignore[union-attr]
+                    "student_question_history",
+                    {
+                        "student_id": student_id,
+                        "attempt_id": attempt_id,
+                        "skill_name": skill_name,
+                        "difficulty": e["difficulty"],
+                        "question_type": e["question_type"],
+                        "concept": e.get("concept", ""),
+                        "question_hash": e["question_hash"],
+                        "normalized_prompt": e["normalized_prompt"],
+                        "prompt": e["prompt"],
+                    },
+                )
+            else:
+                local_store.execute(
+                    """
+                    INSERT INTO student_question_history
+                    (id, student_id, attempt_id, skill_name, difficulty, question_type, concept, question_hash, normalized_prompt, prompt, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        student_id,
+                        attempt_id,
+                        skill_name,
+                        e["difficulty"],
+                        e["question_type"],
+                        e.get("concept", ""),
+                        e["question_hash"],
+                        e["normalized_prompt"],
+                        e["prompt"],
+                        now,
+                    ),
+                )
+
+    # --- Independent Assessment & Project Streak Persistence ---
+    def record_streak_activity(
+        self,
+        student_id: str,
+        activity_type: str,
+        related_record_id: str,
+        activity_date: str,
+        occurred_at: str,
+    ) -> Optional[Dict[str, Any]]:
+        if _is_supabase():
+            existing = supabase_client.select(  # type: ignore[union-attr]
+                "streak_activities",
+                {
+                    "student_id": f"eq.{student_id}",
+                    "activity_type": f"eq.{activity_type}",
+                    "related_record_id": f"eq.{related_record_id}",
+                },
+            )
+            if existing:
+                return existing[0]
+            return supabase_client.insert(  # type: ignore[union-attr]
+                "streak_activities",
+                {
+                    "student_id": student_id,
+                    "activity_type": activity_type,
+                    "related_record_id": related_record_id,
+                    "activity_date": activity_date,
+                    "occurred_at": occurred_at,
+                },
+            )
+
+        existing = local_store.fetch_one(
+            "SELECT * FROM streak_activities WHERE student_id = ? AND activity_type = ? AND related_record_id = ?",
+            (student_id, activity_type, related_record_id),
+        )
+        if existing:
+            return existing
+        aid = str(uuid.uuid4())
+        local_store.execute(
+            """
+            INSERT INTO streak_activities (id, student_id, activity_type, related_record_id, activity_date, occurred_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (aid, student_id, activity_type, related_record_id, activity_date, occurred_at),
+        )
+        return local_store.fetch_one("SELECT * FROM streak_activities WHERE id = ?", (aid,))
+
+    def list_streak_activities(self, student_id: str, activity_type: str) -> List[Dict[str, Any]]:
+        if _is_supabase():
+            return supabase_client.select(  # type: ignore[union-attr]
+                "streak_activities",
+                {"student_id": f"eq.{student_id}", "activity_type": f"eq.{activity_type}"},
+                order="occurred_at.desc",
+            )
+        return local_store.fetch_all(
+            "SELECT * FROM streak_activities WHERE student_id = ? AND activity_type = ? ORDER BY occurred_at DESC",
+            (student_id, activity_type),
+        )
+
+    def award_streak_milestone(
+        self,
+        student_id: str,
+        streak_type: str,
+        milestone_days: int,
+    ) -> Optional[Dict[str, Any]]:
+        now = utc_now_iso()
+        if _is_supabase():
+            existing = supabase_client.select(  # type: ignore[union-attr]
+                "streak_milestones",
+                {
+                    "student_id": f"eq.{student_id}",
+                    "streak_type": f"eq.{streak_type}",
+                    "milestone_days": f"eq.{milestone_days}",
+                },
+            )
+            if existing:
+                return existing[0]
+            return supabase_client.insert(  # type: ignore[union-attr]
+                "streak_milestones",
+                {"student_id": student_id, "streak_type": streak_type, "milestone_days": milestone_days, "awarded_at": now},
+            )
+
+        existing = local_store.fetch_one(
+            "SELECT * FROM streak_milestones WHERE student_id = ? AND streak_type = ? AND milestone_days = ?",
+            (student_id, streak_type, milestone_days),
+        )
+        if existing:
+            return existing
+        mid = str(uuid.uuid4())
+        local_store.execute(
+            "INSERT INTO streak_milestones (id, student_id, streak_type, milestone_days, awarded_at) VALUES (?, ?, ?, ?, ?)",
+            (mid, student_id, streak_type, milestone_days, now),
+        )
+        return local_store.fetch_one("SELECT * FROM streak_milestones WHERE id = ?", (mid,))
+
+    def list_streak_milestones(self, student_id: str, streak_type: str) -> List[Dict[str, Any]]:
+        if _is_supabase():
+            return supabase_client.select(  # type: ignore[union-attr]
+                "streak_milestones",
+                {"student_id": f"eq.{student_id}", "streak_type": f"eq.{streak_type}"},
+                order="milestone_days.asc",
+            )
+        return local_store.fetch_all(
+            "SELECT * FROM streak_milestones WHERE student_id = ? AND streak_type = ? ORDER BY milestone_days ASC",
+            (student_id, streak_type),
         )
 
 

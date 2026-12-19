@@ -17,6 +17,7 @@ def get_career_recommendations(current_user: dict = Depends(get_current_user)):
         by_role.setdefault(rs["role_id"], []).append(rs)
 
     student_skills = repo.list_student_skills(current_user["id"])
+    claimed_skills = repo.list_claimed_skills(current_user["id"])
     completed_projects = [p for p in repo.list_student_projects(current_user["id"]) if p.get("status") == "completed"]
 
     recs = compute_role_recommendations(
@@ -25,6 +26,7 @@ def get_career_recommendations(current_user: dict = Depends(get_current_user)):
         roles,
         by_role,
         completed_projects_count=len(completed_projects),
+        claimed_skills=claimed_skills,
     )
     return {
         "recommendations": recs,

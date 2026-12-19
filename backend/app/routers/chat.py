@@ -99,6 +99,8 @@ def get_history(
 
 @router.post("/generate-profile")
 def generate_profile(payload: GenerateProfileRequest, current_user: dict = Depends(get_current_user)):
+    from urllib.parse import quote
+
     conv = repo.get_conversation(payload.conversation_id, current_user["id"])
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -109,24 +111,34 @@ def generate_profile(payload: GenerateProfileRequest, current_user: dict = Depen
         raise HTTPException(status_code=400, detail="Please share at least one response before generating your skill profile.")
 
     profile, mode = generate_skill_profile_from_conversation(messages, current_user)
-    saved_skills = []
+    claimed_rows = []
+    catalog_by_name = {c["name"].lower(): c for c in repo.list_catalog_skills()}
 
     if payload.save_to_profile:
+        # IMPORTANT: Discovery records CLAIMED SKILLS only. Skills are NOT added to Verified My Skills
+        # or Career Recommendations until the student passes each 15-question verification test (>= 75%).
         for sk in profile.skills:
-            saved = repo.upsert_student_skill(
+            cat_match = catalog_by_name.get(sk.skill_name.lower())
+            saved_claim = repo.upsert_claimed_skill(
                 current_user["id"],
                 {
+                    "conversation_id": conv["id"],
+                    "skill_id": cat_match["id"] if cat_match else None,
                     "skill_name": sk.skill_name,
                     "category": sk.category,
-                    "proficiency": sk.proficiency,
+                    "stated_proficiency": sk.proficiency,
                     "concepts_known": sk.concepts_known,
                     "practical_experience": sk.practical_experience,
                     "projects_evidence": sk.projects_evidence,
-                    "evidence_source": sk.validation_status,
-                    "validation_status": sk.validation_status,
                 },
+                allow_status_update=False,
             )
-            saved_skills.append(saved)
+            claimed_rows.append(
+                {
+                    **saved_claim,
+                    "assessment_route": f"/assessment/skill-test?skill={quote(saved_claim['skill_name'])}",
+                }
+            )
 
         if profile.interests or profile.career_goals:
             repo.update_student(
@@ -138,8 +150,16 @@ def generate_profile(payload: GenerateProfileRequest, current_user: dict = Depen
             )
         repo.update_conversation(conv["id"], conv.get("covered_topics") or [], conv.get("turn_count", 0), "completed")
 
+    profile_dict = profile.model_dump()
+    profile_dict["summary"] = (
+        f"Identified {len(profile.skills)} claimed skill(s) from {len(student_msgs)} student response(s). "
+        "Claimed skills do NOT count toward Verified My Skills or Career Recommendations yet — "
+        "pass each skill's 15-question verification test (>= 75%) to verify them."
+    )
+
     return {
-        "profile": profile.model_dump(),
-        "saved_skills": saved_skills,
+        "profile": profile_dict,
+        "claimed_skills": claimed_rows,
+        "saved_skills": [],  # Unverified claims are never automatically saved into Verified My Skills
         "mode": mode,
     }

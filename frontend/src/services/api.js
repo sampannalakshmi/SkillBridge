@@ -66,9 +66,22 @@ export const api = {
   // Skills
   getSkillCatalog: () => request('/api/skills/catalog'),
   getSkillProfile: () => request('/api/skills/profile'),
+  getClaimedSkills: () => request('/api/skills/claimed'),
+  claimSkill: (payload) => request('/api/skills/claim', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteClaimedSkill: (id) => request(`/api/skills/claimed/${id}`, { method: 'DELETE' }),
   addSkill: (payload) => request('/api/skills', { method: 'POST', body: JSON.stringify(payload) }),
   updateSkill: (id, payload) => request(`/api/skills/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteSkill: (id) => request(`/api/skills/${id}`, { method: 'DELETE' }),
+
+  // 15-Question Adaptive Skill Verification Tests
+  startSkillVerificationTest: (payload) =>
+    request('/api/assessments/skill-test/start', { method: 'POST', body: JSON.stringify(payload) }),
+  submitSkillVerificationTest: (payload) =>
+    request('/api/assessments/skill-test/submit', { method: 'POST', body: JSON.stringify(payload) }),
+  listSkillVerificationAttempts: (skillName) =>
+    request(`/api/assessments/skill-test/attempts${skillName ? `?skill_name=${encodeURIComponent(skillName)}` : ''}`),
+  getSkillVerificationAttempt: (attemptId) =>
+    request(`/api/assessments/skill-test/attempts/${attemptId}`),
 
   // Assessments (Legacy Quiz + Upgraded Coding / Communication / Voice / Unified Results)
   getAvailableAssessments: () => request('/api/assessments/available'),
@@ -119,7 +132,10 @@ export const api = {
   completeProject: (payload) => request('/api/projects/complete', { method: 'POST', body: JSON.stringify(payload) }),
 
   // Progress & Dashboard
-  getProgress: () => request('/api/progress'),
+  getProgress: () => {
+    const tzOffsetMinutes = -new Date().getTimezoneOffset();
+    return request(`/api/progress?tz_offset=${encodeURIComponent(tzOffsetMinutes)}`);
+  },
 
   // Opportunities
   getOpportunities: (filters = {}) => {

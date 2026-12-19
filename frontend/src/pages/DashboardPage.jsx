@@ -7,6 +7,7 @@ import {
   Briefcase,
   CheckCircle2,
   Compass,
+  Flame,
   FolderGit2,
   Map,
   MessageSquareText,
@@ -132,12 +133,12 @@ export default function DashboardPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="card-surface p-5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Discovered Skills</span>
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Verified Skills</span>
                 <Award className="w-5 h-5 text-indigo-600" />
               </div>
-              <div className="mt-2 text-2xl font-bold text-slate-900">{progress?.skills_count || 0}</div>
+              <div className="mt-2 text-2xl font-bold text-slate-900">{progress?.validated_skills_count || 0}</div>
               <div className="mt-1 text-xs text-slate-500">
-                {progress?.validated_skills_count || 0} Assessment-validated
+                {progress?.claimed_skills_count || 0} claimed awaiting verification
               </div>
             </div>
 
@@ -182,6 +183,181 @@ export default function DashboardPage() {
               <div className="mt-2 text-2xl font-bold text-slate-900">{progress?.completed_projects_count || 0}</div>
               <div className="mt-1 text-xs text-slate-500">
                 <Link to="/projects" className="text-indigo-600 hover:underline">Browse recommended projects →</Link>
+              </div>
+            </div>
+          </div>
+
+          {/* Two Strictly Independent Streak Cards */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Card 1: Skill Assessment Streak */}
+            <div className="card-surface p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                    <Flame className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-900">Skill Assessment Streak</h3>
+                    <p className="text-xs text-slate-500">Consecutive days with a submitted skill assessment</p>
+                  </div>
+                </div>
+                <span className="text-xs font-medium text-slate-500">
+                  Active days: <strong>{progress?.assessment_streak?.total_active_days || 0}</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Current Assessment Streak
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold text-amber-600">
+                    {progress?.assessment_streak?.current_streak || 0} day
+                    {(progress?.assessment_streak?.current_streak || 0) === 1 ? '' : 's'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Longest Assessment Streak
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold text-slate-900">
+                    {progress?.assessment_streak?.longest_streak || 0} day
+                    {(progress?.assessment_streak?.longest_streak || 0) === 1 ? '' : 's'}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-slate-600 mb-2">Weekly Assessment Activity Calendar</div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {(progress?.assessment_streak?.weekly_calendar || []).map((day) => (
+                    <div
+                      key={day.date}
+                      title={`${day.date}${day.active ? ' — Assessment submitted' : ' — No assessment'}`}
+                      className={`rounded-lg py-2 px-1 text-center border text-xs ${
+                        day.active
+                          ? 'bg-amber-100 border-amber-300 text-amber-900 font-bold'
+                          : 'bg-slate-50 border-slate-200 text-slate-400'
+                      }`}
+                    >
+                      <div>{day.day_label}</div>
+                      <div className="mt-1 flex justify-center">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            day.active ? 'bg-amber-600' : 'bg-slate-300'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-slate-600 mr-1">Milestones:</span>
+                  {(progress?.assessment_streak?.milestones || []).map((m) => (
+                    <span
+                      key={m.days}
+                      className={`rounded-full px-2 py-0.5 border text-[11px] font-semibold ${
+                        m.earned
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-400'
+                      }`}
+                    >
+                      {m.days}d {m.earned ? '✓' : ''}
+                    </span>
+                  ))}
+                </div>
+                <Link to="/assessment/skill-test" className="font-semibold text-indigo-600 hover:underline">
+                  Submit Assessment →
+                </Link>
+              </div>
+            </div>
+
+            {/* Card 2: Project Submission Streak */}
+            <div className="card-surface p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                    <FolderGit2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-900">Project Submission Streak</h3>
+                    <p className="text-xs text-slate-500">Consecutive days with a submitted practical project</p>
+                  </div>
+                </div>
+                <span className="text-xs font-medium text-slate-500">
+                  Active days: <strong>{progress?.project_streak?.total_active_days || 0}</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Current Project Streak
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold text-emerald-700">
+                    {progress?.project_streak?.current_streak || 0} day
+                    {(progress?.project_streak?.current_streak || 0) === 1 ? '' : 's'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Longest Project Streak
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold text-slate-900">
+                    {progress?.project_streak?.longest_streak || 0} day
+                    {(progress?.project_streak?.longest_streak || 0) === 1 ? '' : 's'}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-slate-600 mb-2">Weekly Project Activity Calendar</div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {(progress?.project_streak?.weekly_calendar || []).map((day) => (
+                    <div
+                      key={day.date}
+                      title={`${day.date}${day.active ? ' — Project submitted' : ' — No project submission'}`}
+                      className={`rounded-lg py-2 px-1 text-center border text-xs ${
+                        day.active
+                          ? 'bg-emerald-100 border-emerald-300 text-emerald-900 font-bold'
+                          : 'bg-slate-50 border-slate-200 text-slate-400'
+                      }`}
+                    >
+                      <div>{day.day_label}</div>
+                      <div className="mt-1 flex justify-center">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            day.active ? 'bg-emerald-600' : 'bg-slate-300'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-slate-600 mr-1">Milestones:</span>
+                  {(progress?.project_streak?.milestones || []).map((m) => (
+                    <span
+                      key={m.days}
+                      className={`rounded-full px-2 py-0.5 border text-[11px] font-semibold ${
+                        m.earned
+                          ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-400'
+                      }`}
+                    >
+                      {m.days}d {m.earned ? '✓' : ''}
+                    </span>
+                  ))}
+                </div>
+                <Link to="/projects" className="font-semibold text-indigo-600 hover:underline">
+                  Submit Project →
+                </Link>
               </div>
             </div>
           </div>

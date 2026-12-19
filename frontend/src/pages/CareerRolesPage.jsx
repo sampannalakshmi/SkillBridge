@@ -119,30 +119,58 @@ export default function CareerRolesPage() {
                   {/* Skill Breakdown */}
                   <div className="space-y-2.5 text-xs">
                     <div>
-                      <span className="font-semibold text-slate-700">Matching Skills ({role.matching_skills.length}): </span>
-                      {role.matching_skills.length ? (
+                      <span className="font-semibold text-emerald-800">
+                        Verified Skills ({role.verified_skills?.length ?? role.matching_skills.length}):{' '}
+                      </span>
+                      {(role.verified_skills?.length ?? role.matching_skills.length) > 0 ? (
                         <div className="mt-1 flex flex-wrap gap-1.5">
-                          {role.matching_skills.map((m) => (
-                            <Badge key={m.skill_name} variant={m.validation_status}>
-                              {m.skill_name} ({m.proficiency})
+                          {(role.verified_skills || role.matching_skills).map((m) => (
+                            <Badge key={m.skill_name} variant="Verified">
+                              ✓ {m.skill_name} ({m.proficiency || m.current_level})
+                              {m.validated_score != null ? ` · ${m.validated_score}%` : ''}
                             </Badge>
                           ))}
                         </div>
                       ) : (
-                        <span className="text-slate-400">None yet — great starting target!</span>
+                        <span className="text-slate-400">No verified skills for this role yet (0% readiness).</span>
                       )}
                     </div>
 
-                    {role.underdeveloped_skills.length > 0 && (
+                    {role.claimed_unverified_skills?.length > 0 && (
                       <div>
                         <span className="font-semibold text-amber-800">
-                          Needs Improvement / Validation ({role.underdeveloped_skills.length}):{' '}
+                          Claimed but Unverified ({role.claimed_unverified_skills.length} · 0% progress until verified):{' '}
+                        </span>
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {role.claimed_unverified_skills.map((cs) => (
+                            <button
+                              key={cs.skill_name}
+                              type="button"
+                              onClick={() =>
+                                navigate(
+                                  `/assessment/skill-test?skill=${encodeURIComponent(cs.skill_name)}`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-amber-900 hover:bg-amber-100"
+                            >
+                              {cs.skill_name} ({cs.verification_status}
+                              {cs.latest_score != null ? ` · ${cs.latest_score}%` : ''}) — Take Test →
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {role.underdeveloped_skills.length > 0 && (
+                      <div>
+                        <span className="font-semibold text-indigo-800">
+                          Level Upgrade Needed ({role.underdeveloped_skills.length}):{' '}
                         </span>
                         <div className="mt-1 flex flex-wrap gap-1.5">
                           {role.underdeveloped_skills.map((u) => (
                             <span
                               key={u.skill_name}
-                              className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-amber-800"
+                              className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-indigo-800"
                             >
                               {u.skill_name} ({u.current_level} → {u.required_level})
                             </span>

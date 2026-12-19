@@ -10,6 +10,7 @@ import DashboardPage from './pages/DashboardPage';
 import DiscoveryPage from './pages/DiscoveryPage';
 import SkillsPage from './pages/SkillsPage';
 import AssessmentPage from './pages/AssessmentPage';
+import SkillVerificationTestPage from './pages/SkillVerificationTestPage';
 import CodingAssessmentPage from './pages/CodingAssessmentPage';
 import CommunicationAssessmentPage from './pages/CommunicationAssessmentPage';
 import VoiceAssessmentPage from './pages/VoiceAssessmentPage';
@@ -60,6 +61,14 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['student']}>
                 <AssessmentPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/assessment/skill-test"
+            element={
+              <ProtectedRoute allowedRoles={['student']}>
+                <SkillVerificationTestPage />
               </ProtectedRoute>
             }
           />

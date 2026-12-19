@@ -18,6 +18,7 @@ test('App.jsx declares all student and dedicated admin routes with role protecti
     '/discovery',
     '/skills',
     '/assessment',
+    '/assessment/skill-test',
     '/assessment/coding',
     '/assessment/communication',
     '/assessment/voice',
@@ -136,4 +137,50 @@ test('AdminPage exposes Live Job Providers & manual synchronization controls', (
   const adminSrc = readSrc('pages/AdminPage.jsx');
   assert.ok(adminSrc.includes('Live Job Providers & Daily Synchronization'));
   assert.ok(adminSrc.includes('Sync Live Vacancies Now'));
+});
+
+test('DiscoveryPage generates claimed skills with direct skill verification test buttons', () => {
+  const discSrc = readSrc('pages/DiscoveryPage.jsx');
+  assert.ok(discSrc.includes('Identified Claimed Skills (Verification Required)'));
+  assert.ok(discSrc.includes('/assessment/skill-test?skill='));
+  assert.ok(discSrc.includes('Take ${name} Assessment'));
+});
+
+test('SkillVerificationTestPage, SkillsPage, and CareerRolesPage implement standardized 15-question 75% verification flow without proficiency selector', () => {
+  const svSrc = readSrc('pages/SkillVerificationTestPage.jsx');
+  assert.ok(!svSrc.includes('Your Stated Proficiency'));
+  assert.ok(!svSrc.includes('statedProficiency'));
+  assert.ok(svSrc.includes('Standardized Skill Verification Test'));
+  assert.ok(svSrc.includes('Every student attempts the same assessment standard.'));
+  assert.ok(svSrc.includes('15 questions total.'));
+  assert.ok(svSrc.includes('5 Basic questions.'));
+  assert.ok(svSrc.includes('5 Intermediate questions.'));
+  assert.ok(svSrc.includes('5 Advanced questions.'));
+  assert.ok(svSrc.includes('75% minimum passing score.'));
+  assert.ok(svSrc.includes('AI-generated unique questions.'));
+  assert.ok(svSrc.includes('Retake'));
+
+  const skSrc = readSrc('pages/SkillsPage.jsx');
+  assert.ok(skSrc.includes('Claimed Skills — Pending Verification'));
+  assert.ok(skSrc.includes('Verification Status') || skSrc.includes('Verified (75%+ Test Pass)'));
+
+  const crSrc = readSrc('pages/CareerRolesPage.jsx');
+  assert.ok(crSrc.includes('Claimed but Unverified'));
+  assert.ok(crSrc.includes('Verified Skills'));
+});
+
+test('DashboardPage renders two strictly independent streak cards without any Overall/Combined streak', () => {
+  const dashSrc = readSrc('pages/DashboardPage.jsx');
+  assert.ok(dashSrc.includes('Skill Assessment Streak'));
+  assert.ok(dashSrc.includes('Current Assessment Streak'));
+  assert.ok(dashSrc.includes('Longest Assessment Streak'));
+  assert.ok(dashSrc.includes('Weekly Assessment Activity Calendar'));
+
+  assert.ok(dashSrc.includes('Project Submission Streak'));
+  assert.ok(dashSrc.includes('Current Project Streak'));
+  assert.ok(dashSrc.includes('Longest Project Streak'));
+  assert.ok(dashSrc.includes('Weekly Project Activity Calendar'));
+
+  assert.ok(!dashSrc.toLowerCase().includes('overall learning streak'));
+  assert.ok(!dashSrc.toLowerCase().includes('combined streak'));
 });

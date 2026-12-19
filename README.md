@@ -124,15 +124,17 @@ Open `http://localhost:5173` in your browser.
 ## Supabase Configuration
 
 1. Create a new Supabase project.
-2. Run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql), [`supabase/migrations/002_seed_data.sql`](supabase/migrations/002_seed_data.sql), [`supabase/migrations/003_assessment_upgrade.sql`](supabase/migrations/003_assessment_upgrade.sql), and [`supabase/migrations/005_live_job_vacancies.sql`](supabase/migrations/005_live_job_vacancies.sql) in the Supabase SQL Editor.
+2. Run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql), [`supabase/migrations/002_seed_data.sql`](supabase/migrations/002_seed_data.sql), [`supabase/migrations/003_assessment_upgrade.sql`](supabase/migrations/003_assessment_upgrade.sql), [`supabase/migrations/005_live_job_vacancies.sql`](supabase/migrations/005_live_job_vacancies.sql), and [`supabase/migrations/006_skill_verification_tests.sql`](supabase/migrations/006_skill_verification_tests.sql) in the Supabase SQL Editor.
 3. Add `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to `backend/.env` (and optionally `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` to `frontend/.env`).
 4. To grant admin access to an account in Supabase, update `role = 'admin'` in the `students` table directly in SQL.
 
 ---
 
-## Upgraded Assessment Platform
+## Upgraded Assessment & Skill Verification Platform
 
-- **Assessment Dashboard (`/assessment`):** Three dedicated tracks (Real-World Coding, Written Communication, Voice-Based Communication) plus preserved Topic Validation Quizzes.
+- **AI Skill Discovery -> Claimed Skills (`/discovery`):** Discovered skills are stored in `claimed_skills` with direct per-skill assessment buttons (`Take <Skill> Assessment`). Claimed skills do NOT increase Verified My Skills or Career Recommendations readiness until verified.
+- **15-Question Adaptive Skill Verification (`/assessment/skill-test`):** Every test generates exactly **15 questions** (**5 Basic · 5 Intermediate · 5 Advanced**) across MCQs, coding, fill-in-the-blanks, missing code sections, output prediction, debugging, and conceptual application. Passing requires **>= 75% (12 / 15)**. Retakes track `student_question_history` (SHA-256 + near-duplicate rejection), target weak concepts, exclude previously seen questions, and preserve full historical attempts.
+- **Assessment Dashboard (`/assessment`):** Three dedicated tracks (Real-World Coding, Written Communication, Voice-Based Communication) plus 15-Question Skill Verification and Topic Quizzes.
 - **Coding IDE (`/assessment/coding`):** Monaco Editor supporting Python, JavaScript, Java, C, C++, and SQL with sample/hidden test cases, Run Code, Submit Solution, and submission history.
 - **Written Communication (`/assessment/communication`):** Written, situational, and technical explanation prompts graded across 8 communication criteria.
 - **Voice Communication (`/assessment/voice`):** Browser `MediaRecorder` + `SpeechRecognition` with local audio playback, editable transcripts, consent requirement, delete controls, and manual transcript fallback.

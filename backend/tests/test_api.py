@@ -79,39 +79,35 @@ def test_end_to_end_student_journey_and_admin_restrictions():
             )
             assert m3.status_code == 200
 
-            # Generate structured skill profile
+            # Generate structured skill profile -> records CLAIMED skills only (NOT added to Verified My Skills)
             gen_prof = await client.post(
                 "/api/chat/generate-profile",
                 json={"conversation_id": conv_id, "save_to_profile": True},
                 headers=headers,
             )
             assert gen_prof.status_code == 200
-            saved_skills = gen_prof.json()["saved_skills"]
-            assert len(saved_skills) >= 1
-            assert any(s["skill_name"] == "Python" for s in saved_skills)
-            for sk in saved_skills:
-                assert sk["validation_status"] != "Assessment-validated"
+            assert gen_prof.json()["saved_skills"] == []
+            claimed_skills = gen_prof.json()["claimed_skills"]
+            assert len(claimed_skills) >= 1
+            assert any(s["skill_name"] == "Python" for s in claimed_skills)
+            for sk in claimed_skills:
+                assert sk["verification_status"] == "Claimed"
 
-            # 4. Manual skill CRUD
+            # 4. Manual claimed skill CRUD (never self-marks Verified)
             add_sk = await client.post(
-                "/api/skills",
+                "/api/skills/claim",
                 json={
                     "skill_name": "SQL",
                     "category": "Databases",
-                    "proficiency": "Beginner",
+                    "stated_proficiency": "Beginner",
                     "concepts_known": ["SELECT", "WHERE"],
                     "practical_experience": "Course lab queries",
                     "projects_evidence": "",
-                    "evidence_source": "Self-reported",
                 },
                 headers=headers,
             )
             assert add_sk.status_code == 201
-            sql_id = add_sk.json()["skill"]["id"]
-
-            upd_sk = await client.put(f"/api/skills/{sql_id}", json={"proficiency": "Intermediate"}, headers=headers)
-            assert upd_sk.status_code == 200
-            assert upd_sk.json()["skill"]["proficiency"] == "Intermediate"
+            assert add_sk.json()["claimed_skill"]["verification_status"] == "Claimed"
 
             # 5. Assessment & Reassessment
             start_assess = await client.post(
@@ -795,5 +791,496 @@ def test_live_job_vacancies_sync_security_and_personalized_matching(monkeypatch)
             rec_only = await client.get("/api/opportunities?role=recommended", headers=st_headers)
             assert rec_only.status_code == 200
             assert any(o.get("provider_job_id") == "rem-1001" for o in rec_only.json()["opportunities"])
+
+    asyncio.run(run())
+
+
+def test_ai_discovery_claimed_skills_15q_verification_retakes_and_career_progress(monkeypatch):
+    from app.db_repo import repo
+    from app.services import skill_verification_service
+    from app.services.ai_service import ai_service
+
+    # Unit check: normalized deduplication & semantic near-duplicate rejection
+    seen = [
+        {
+            "prompt": "Which SQL clause filters groups after GROUP BY has been applied?",
+            "code_snippet": "",
+            "concept": "GROUP BY",
+            "normalized_prompt": skill_verification_service.normalize_prompt_for_dedup(
+                "Which SQL clause filters groups after GROUP BY has been applied?"
+            ),
+            "question_hash": skill_verification_service.compute_question_hash(
+                "Which SQL clause filters groups after GROUP BY has been applied?", "", "GROUP BY"
+            ),
+        }
+    ]
+    assert skill_verification_service.is_near_duplicate(
+        {"prompt": "Which SQL clause filters rows after GROUP BY has been applied?", "concept": "GROUP BY"},
+        seen,
+    )
+    assert not skill_verification_service.is_near_duplicate(
+        {"prompt": "Explain Python generator memory efficiency using yield.", "concept": "Generators"},
+        seen,
+    )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # Register two isolated students A and B
+            email_a = f"verify_a_{uuid.uuid4().hex[:8]}@example.edu"
+            reg_a = await client.post(
+                "/api/auth/register",
+                json={"full_name": "Ananya Verma", "email": email_a, "password": "Password123!"},
+            )
+            assert reg_a.status_code == 201
+            headers_a = {"Authorization": f"Bearer {reg_a.json()['access_token']}"}
+
+            email_b = f"verify_b_{uuid.uuid4().hex[:8]}@example.edu"
+            reg_b = await client.post(
+                "/api/auth/register",
+                json={"full_name": "Bharat Rao", "email": email_b, "password": "Password123!"},
+            )
+            assert reg_b.status_code == 201
+            headers_b = {"Authorization": f"Bearer {reg_b.json()['access_token']}"}
+
+            # 1. Student A says: "I know Python and SQL basics."
+            ch = await client.post("/api/chat/start", json={"title": "Discovery"}, headers=headers_a)
+            conv_id = ch.json()["conversation"]["id"]
+            msg = await client.post(
+                "/api/chat/message",
+                json={"conversation_id": conv_id, "message": "I know Python and SQL basics."},
+                headers=headers_a,
+            )
+            assert msg.status_code == 200
+
+            gen = await client.post(
+                "/api/chat/generate-profile",
+                json={"conversation_id": conv_id, "save_to_profile": True},
+                headers=headers_a,
+            )
+            assert gen.status_code == 200
+            gen_body = gen.json()
+            assert gen_body["saved_skills"] == []
+            claimed_names = {c["skill_name"] for c in gen_body["claimed_skills"]}
+            assert {"Python", "SQL"}.issubset(claimed_names)
+            for c in gen_body["claimed_skills"]:
+                assert c["verification_status"] == "Claimed"
+                assert "/assessment/skill-test?skill=" in c["assessment_route"]
+
+            # 2. Verify Claimed Skills are NOT in Verified My Skills and give 0% Career Readiness
+            sk_prof = (await client.get("/api/skills/profile", headers=headers_a)).json()
+            assert sk_prof["skills"] == []
+            assert len(sk_prof["claimed_skills"]) >= 2
+
+            recs0 = (await client.get("/api/careers/recommendations", headers=headers_a)).json()["recommendations"]
+            py_dev_0 = next(r for r in recs0 if r["title"] == "Python Developer")
+            assert py_dev_0["skill_overlap_score"] == 0.0
+            assert len(py_dev_0["verified_skills"]) == 0
+            assert {c["skill_name"] for c in py_dev_0["claimed_unverified_skills"]}.issuperset({"Python", "SQL"})
+
+            # 3. Student cannot self-verify or forge score via frontend/API endpoints
+            tamper_post = await client.post(
+                "/api/skills",
+                json={
+                    "skill_name": "Python",
+                    "category": "Programming",
+                    "proficiency": "Advanced",
+                    "evidence_source": "Self-reported",
+                },
+                headers=headers_a,
+            )
+            assert tamper_post.status_code == 201
+            assert (await client.get("/api/skills/profile", headers=headers_a)).json()["skills"] == []
+
+            # 4. Standardized Skill Verification Test rejects client-supplied proficiency/difficulty overrides
+            rejected_override = await client.post(
+                "/api/assessments/skill-test/start",
+                json={"skill_name": "Python", "stated_proficiency": "Beginner"},
+                headers=headers_a,
+            )
+            assert rejected_override.status_code == 422
+
+            # Start standardized 15-Question Python Verification Test (same blueprint for every student)
+            py_start = await client.post(
+                "/api/assessments/skill-test/start",
+                json={"skill_name": "Python"},
+                headers=headers_a,
+            )
+            assert py_start.status_code == 200
+            py_att = py_start.json()["attempt"]
+            assert py_att["assessment_standard"] == "Standardized (5 Basic, 5 Intermediate, 5 Advanced)"
+            py_qs = py_start.json()["questions"]
+            assert len(py_qs) == 15
+            # Verify 5 Basic / 5 Intermediate / 5 Advanced breakdown
+            assert sum(1 for q in py_qs if q["difficulty"] == "Basic") == 5
+            assert sum(1 for q in py_qs if q["difficulty"] == "Intermediate") == 5
+            assert sum(1 for q in py_qs if q["difficulty"] == "Advanced") == 5
+            # Student B (regardless of background) receives the exact same 5/5/5 standardized blueprint
+            py_start_b = await client.post("/api/assessments/skill-test/start", json={"skill_name": "Python"}, headers=headers_b)
+            assert py_start_b.status_code == 200
+            py_qs_b = py_start_b.json()["questions"]
+            assert sum(1 for q in py_qs_b if q["difficulty"] == "Basic") == 5
+            assert sum(1 for q in py_qs_b if q["difficulty"] == "Intermediate") == 5
+            assert sum(1 for q in py_qs_b if q["difficulty"] == "Advanced") == 5
+            # Verify all 7 question types present across the 15 questions
+            qtypes_present = {q["question_type"] for q in py_qs}
+            assert {"mcq", "coding", "fill_in_blank", "missing_code", "predict_output", "debugging", "conceptual"}.issubset(qtypes_present)
+            # Verify correct answers and explanations are NEVER leaked before submission
+            for q in py_qs:
+                assert "correct_answer" not in q
+                assert "accepted_answers" not in q
+                assert "explanation" not in q
+
+            # 5. Verify Student B data isolation: Student B cannot inspect or submit Student A's attempt
+            iso_get = await client.get(f"/api/assessments/skill-test/attempts/{py_att['id']}", headers=headers_b)
+            assert iso_get.status_code == 404
+            iso_sub = await client.post(
+                "/api/assessments/skill-test/submit",
+                json={"attempt_id": py_att["id"], "answers": [{"question_id": py_qs[0]["id"], "answer_text": "test"}]},
+                headers=headers_b,
+            )
+            assert iso_sub.status_code == 404
+
+            # 6. Answer >= 12/15 (e.g. 13/15 -> 86.7% PASSED) using stored server snapshot answers
+            server_py_att = repo.get_verification_attempt(py_att["id"], reg_a.json()["user"]["id"])
+            assert server_py_att is not None
+            py_answers = []
+            for idx, sq in enumerate(server_py_att["questions_snapshot"]):
+                ans_val = sq["correct_answer"] if idx < 13 else "wrong_answer"
+                py_answers.append({"question_id": sq["id"], "answer_text": ans_val})
+
+            py_sub = await client.post(
+                "/api/assessments/skill-test/submit",
+                json={"attempt_id": py_att["id"], "answers": py_answers},
+                headers=headers_a,
+            )
+            assert py_sub.status_code == 200
+            py_res = py_sub.json()
+            assert py_res["total_questions"] == 15
+            assert py_res["correct_answers"] >= 12
+            assert py_res["score_percentage"] >= 75.0
+            assert py_res["passed"] is True
+            assert py_res["pass_status"] == "PASSED"
+            assert py_res["verification_status"] == "Verified"
+            assert py_res["my_skills_updated"] is True
+            assert len(py_res["question_results"]) == 15
+
+            # Python now appears in Verified My Skills with attempt metadata, SQL does not
+            prof_after_py = (await client.get("/api/skills/profile", headers=headers_a)).json()
+            assert len(prof_after_py["skills"]) == 1
+            ver_py = prof_after_py["skills"][0]
+            assert ver_py["skill_name"] == "Python"
+            assert ver_py["test_attempt_id"] == py_att["id"]
+            assert ver_py["correct_answers"] >= 12
+            assert ver_py["total_questions"] == 15
+            assert ver_py["validated_score"] == py_res["score_percentage"]
+
+            # Career recommendations progress increased strictly from Verified Python (SQL still excluded)
+            recs1 = (await client.get("/api/careers/recommendations", headers=headers_a)).json()["recommendations"]
+            py_dev_1 = next(r for r in recs1 if r["title"] == "Python Developer")
+            assert py_dev_1["skill_overlap_score"] > 0.0
+            assert any(v["skill_name"] == "Python" for v in py_dev_1["verified_skills"])
+            assert any(c["skill_name"] == "SQL" for c in py_dev_1["claimed_unverified_skills"])
+
+            # 7. Student takes SQL test and FAILS (< 75%, 9/15 = 60.0%)
+            sql_start_1 = await client.post(
+                "/api/assessments/skill-test/start",
+                json={"skill_name": "SQL"},
+                headers=headers_a,
+            )
+            assert sql_start_1.status_code == 200
+            sql_att_1 = sql_start_1.json()["attempt"]
+            sql_qs_1 = sql_start_1.json()["questions"]
+            assert len(sql_qs_1) == 15
+            sql_prompts_1 = {q["prompt"] for q in sql_qs_1}
+
+            server_sql_1 = repo.get_verification_attempt(sql_att_1["id"], reg_a.json()["user"]["id"])
+            sql_ans_1 = [
+                {"question_id": sq["id"], "answer_text": sq["correct_answer"] if idx < 9 else "incorrect"}
+                for idx, sq in enumerate(server_sql_1["questions_snapshot"])
+            ]
+            sql_sub_1 = await client.post(
+                "/api/assessments/skill-test/submit",
+                json={"attempt_id": sql_att_1["id"], "answers": sql_ans_1},
+                headers=headers_a,
+            )
+            assert sql_sub_1.status_code == 200
+            sql_res_1 = sql_sub_1.json()
+            assert sql_res_1["score_percentage"] < 75.0
+            assert sql_res_1["passed"] is False
+            assert sql_res_1["pass_status"] == "FAILED"
+            assert sql_res_1["verification_status"] == "Not Verified"
+            assert sql_res_1["my_skills_updated"] is False
+
+            # Failed SQL must NOT enter Verified My Skills and must NOT increase Career progress
+            prof_after_sql_fail = (await client.get("/api/skills/profile", headers=headers_a)).json()["skills"]
+            assert [s["skill_name"] for s in prof_after_sql_fail] == ["Python"]
+            recs2 = (await client.get("/api/careers/recommendations", headers=headers_a)).json()["recommendations"]
+            py_dev_2 = next(r for r in recs2 if r["title"] == "Python Developer")
+            assert py_dev_2["skill_overlap_score"] == py_dev_1["skill_overlap_score"]
+
+            # 8. Retake SQL -> Must receive 15 COMPLETELY NEW unseen non-duplicate questions with SAME 5/5/5 distribution & preserve attempt #1
+            sql_start_2 = await client.post(
+                "/api/assessments/skill-test/start",
+                json={"skill_name": "SQL"},
+                headers=headers_a,
+            )
+            assert sql_start_2.status_code == 200
+            sql_att_2 = sql_start_2.json()["attempt"]
+            sql_qs_2 = sql_start_2.json()["questions"]
+            assert sql_att_2["attempt_number"] == 2
+            assert len(sql_qs_2) == 15
+            assert sum(1 for q in sql_qs_2 if q["difficulty"] == "Basic") == 5
+            assert sum(1 for q in sql_qs_2 if q["difficulty"] == "Intermediate") == 5
+            assert sum(1 for q in sql_qs_2 if q["difficulty"] == "Advanced") == 5
+            assert sql_att_2["adaptive_focus"]["excluded_previous_questions"] == 15
+            sql_prompts_2 = {q["prompt"] for q in sql_qs_2}
+            assert sql_prompts_1.isdisjoint(sql_prompts_2), "Retake must not repeat questions from attempt #1!"
+
+            # Pass retake on SQL (13/15 -> 86.7%)
+            server_sql_2 = repo.get_verification_attempt(sql_att_2["id"], reg_a.json()["user"]["id"])
+            sql_ans_2 = [
+                {"question_id": sq["id"], "answer_text": sq["correct_answer"] if idx < 13 else "wrong"}
+                for idx, sq in enumerate(server_sql_2["questions_snapshot"])
+            ]
+            sql_sub_2 = await client.post(
+                "/api/assessments/skill-test/submit",
+                json={"attempt_id": sql_att_2["id"], "answers": sql_ans_2},
+                headers=headers_a,
+            )
+            assert sql_sub_2.status_code == 200
+            assert sql_sub_2.json()["verification_status"] == "Verified"
+            assert sql_sub_2.json()["my_skills_updated"] is True
+
+            # Verify historical attempts preserved (2 SQL attempts recorded) & Career Recommendations increased
+            sql_hist = (await client.get("/api/assessments/skill-test/attempts?skill_name=SQL", headers=headers_a)).json()["attempts"]
+            assert len(sql_hist) == 2
+            prof_after_sql_pass = (await client.get("/api/skills/profile", headers=headers_a)).json()["skills"]
+            assert sorted(s["skill_name"] for s in prof_after_sql_pass) == ["Python", "SQL"]
+
+            recs3 = (await client.get("/api/careers/recommendations", headers=headers_a)).json()["recommendations"]
+            py_dev_3 = next(r for r in recs3 if r["title"] == "Python Developer")
+            assert py_dev_3["skill_overlap_score"] > py_dev_1["skill_overlap_score"]
+
+            # 9. Retaking Python does NOT create duplicate entry in My Skills
+            py_start_2 = await client.post(
+                "/api/assessments/skill-test/start",
+                json={"skill_name": "Python"},
+                headers=headers_a,
+            )
+            assert py_start_2.status_code == 200
+            server_py_2 = repo.get_verification_attempt(py_start_2.json()["attempt"]["id"], reg_a.json()["user"]["id"])
+            py_ans_2 = [{"question_id": sq["id"], "answer_text": sq["correct_answer"]} for sq in server_py_2["questions_snapshot"]]
+            py_sub_2 = await client.post(
+                "/api/assessments/skill-test/submit",
+                json={"attempt_id": py_start_2.json()["attempt"]["id"], "answers": py_ans_2},
+                headers=headers_a,
+            )
+            assert py_sub_2.status_code == 200
+            final_skills = (await client.get("/api/skills/profile", headers=headers_a)).json()["skills"]
+            assert [s["skill_name"] for s in final_skills].count("Python") == 1
+
+            # 10. Verify live LLM duplicate-rejection loop works cleanly when AI is active
+            from app.config import settings
+            monkeypatch.setattr(settings, "AI_API_KEY", "mock-key-for-test")
+            monkeypatch.setattr(
+                skill_verification_service,
+                "_request_llm_questions",
+                lambda *args, **kwargs: [
+                    {
+                        "question_type": "mcq",
+                        "difficulty": "Basic",
+                        "concept": "GROUP BY",
+                        "prompt": "Which SQL clause filters groups after GROUP BY has been applied?",
+                        "code_snippet": "",
+                        "options": ["WHERE", "HAVING", "ORDER BY", "DISTINCT"],
+                        "correct_answer": "HAVING",
+                        "accepted_answers": ["HAVING"],
+                        "rubric_keywords": [],
+                        "explanation": "HAVING filters groups.",
+                        "language": "SQL",
+                        "starter_code": "",
+                        "test_cases": [],
+                        "ast_rules": {},
+                    }
+                ],
+            )
+            dedup_gen = skill_verification_service.generate_adaptive_15_question_test(
+                skill_name="SQL", prior_history=seen, completed_attempts=[]
+            )
+            assert dedup_gen["adaptive_focus"]["rejected_duplicates"] >= 1
+            assert len(dedup_gen["questions"]) == 15
+
+    asyncio.run(run())
+
+
+def test_two_independent_streak_systems():
+    from datetime import date
+    from app.db_repo import repo
+    from app.services.streak_service import (
+        compute_independent_streak_metrics,
+        get_independent_streak,
+        record_assessment_activity,
+        record_project_activity,
+    )
+
+    # 1. Pure unit tests on calendar-day deduplication, longest streak, breaks, and timezone boundaries
+    acts = [
+        {"id": "1", "related_record_id": "a1", "occurred_at": "2026-12-01T10:00:00+00:00"},
+        {"id": "2", "related_record_id": "a2", "occurred_at": "2026-12-01T21:00:00+00:00"},  # Same day -> counts once
+        {"id": "3", "related_record_id": "a3", "occurred_at": "2026-12-02T14:00:00+00:00"},
+        {"id": "4", "related_record_id": "a4", "occurred_at": "2026-12-03T18:00:00+00:00"},
+        # Missed Dec 4 -> breaks Dec 1-3 run of 3 days
+        {"id": "5", "related_record_id": "a5", "occurred_at": "2026-12-05T09:00:00+00:00"},
+        {"id": "6", "related_record_id": "a6", "occurred_at": "2026-12-06T09:00:00+00:00"},
+    ]
+    summary = compute_independent_streak_metrics(
+        acts,
+        [{"milestone_days": 3, "awarded_at": "2026-12-03T18:00:00+00:00"}],
+        streak_type="assessment",
+        tz_offset_minutes=0,
+        reference_date=date(2026, 12, 6),
+    )
+    assert summary["total_active_days"] == 5
+    assert summary["current_streak"] == 2
+    assert summary["longest_streak"] == 3
+    assert len(summary["weekly_calendar"]) == 7
+    assert any(m["days"] == 3 and m["earned"] is True for m in summary["milestones"])
+    assert any(m["days"] == 7 and m["earned"] is False for m in summary["milestones"])
+
+    # Timezone boundary check: 2026-12-06T20:00:00Z +330 mins (+05:30 IST) becomes 2026-12-07
+    tz_summary = compute_independent_streak_metrics(
+        [{"id": "t1", "related_record_id": "tz1", "occurred_at": "2026-12-06T20:00:00+00:00"}],
+        [],
+        streak_type="project",
+        tz_offset_minutes=330,
+        reference_date=date(2026, 12, 7),
+    )
+    assert tz_summary["active_today"] is True
+    assert tz_summary["current_streak"] == 1
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            email = f"streak_{uuid.uuid4().hex[:8]}@example.edu"
+            reg = await client.post(
+                "/api/auth/register",
+                json={"full_name": "Kavya Menon", "email": email, "password": "Password123!"},
+            )
+            assert reg.status_code == 201
+            student_id = reg.json()["user"]["id"]
+            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+            # 2. Starting an assessment does NOT increment assessment streak
+            st = await client.post("/api/assessments/skill-test/start", json={"skill_name": "Python"}, headers=headers)
+            assert st.status_code == 200
+            att_id = st.json()["attempt"]["id"]
+
+            p0 = (await client.get("/api/progress", headers=headers)).json()
+            assert "overall_streak" not in p0
+            assert "combined_streak" not in p0
+            assert p0["assessment_streak"]["current_streak"] == 0
+            assert p0["project_streak"]["current_streak"] == 0
+
+            # 3. Submitting a FAILED assessment (< 75%) DOES increment assessment streak, NOT project streak
+            srv_att = repo.get_verification_attempt(att_id, student_id)
+            fail_ans = [{"question_id": sq["id"], "answer_text": "wrong"} for sq in srv_att["questions_snapshot"]]
+            sub_fail = await client.post(
+                "/api/assessments/skill-test/submit",
+                json={"attempt_id": att_id, "answers": fail_ans},
+                headers=headers,
+            )
+            assert sub_fail.status_code == 200
+            assert sub_fail.json()["passed"] is False
+
+            p1 = (await client.get("/api/progress", headers=headers)).json()
+            assert p1["assessment_streak"]["current_streak"] == 1
+            assert p1["assessment_streak"]["total_active_days"] == 1
+            assert p1["project_streak"]["current_streak"] == 0
+            assert p1["project_streak"]["total_active_days"] == 0
+
+            # 4. Submitting a SECOND assessment same day keeps assessment total_active_days == 1
+            st2 = await client.post("/api/assessments/skill-test/start", json={"skill_name": "SQL"}, headers=headers)
+            att2_id = st2.json()["attempt"]["id"]
+            srv2 = repo.get_verification_attempt(att2_id, student_id)
+            sub2 = await client.post(
+                "/api/assessments/skill-test/submit",
+                json={
+                    "attempt_id": att2_id,
+                    "answers": [{"question_id": sq["id"], "answer_text": sq["correct_answer"]} for sq in srv2["questions_snapshot"]],
+                },
+                headers=headers,
+            )
+            assert sub2.status_code == 200
+            p2 = (await client.get("/api/progress", headers=headers)).json()
+            assert p2["assessment_streak"]["current_streak"] == 1
+            assert p2["assessment_streak"]["total_active_days"] == 1
+            assert p2["project_streak"]["current_streak"] == 0
+
+            # 5. Saving a project as DRAFT does NOT increment project streak or assessment streak
+            projs = (await client.get("/api/projects", headers=headers)).json()["projects"]
+            proj1_id = projs[0]["id"]
+            proj2_id = projs[1]["id"]
+            draft_res = await client.post(
+                "/api/projects/complete",
+                json={"project_id": proj1_id, "status": "draft", "evidence_notes": "WIP draft"},
+                headers=headers,
+            )
+            assert draft_res.status_code == 200
+            p3 = (await client.get("/api/progress", headers=headers)).json()
+            assert p3["project_streak"]["current_streak"] == 0
+            assert p3["assessment_streak"]["current_streak"] == 1
+
+            # 6. Submitting a project ('submitted' awaiting review, or 'completed') updates ONLY project streak
+            sub_proj = await client.post(
+                "/api/projects/complete",
+                json={"project_id": proj1_id, "status": "submitted", "evidence_notes": "Ready for review"},
+                headers=headers,
+            )
+            assert sub_proj.status_code == 200
+            # Second project submission on same day still counts as 1 active day
+            comp_proj = await client.post(
+                "/api/projects/complete",
+                json={"project_id": proj2_id, "status": "completed", "evidence_notes": "Done"},
+                headers=headers,
+            )
+            assert comp_proj.status_code == 200
+
+            p4 = (await client.get("/api/progress", headers=headers)).json()
+            assert p4["project_streak"]["current_streak"] == 1
+            assert p4["project_streak"]["total_active_days"] == 1
+            assert p4["assessment_streak"]["current_streak"] == 1
+
+            # 7. Independent multi-day progression & milestone awarding (preserve milestones when streak breaks)
+            # Simulate a 3-day assessment run on a fresh student for clean milestone + break verification
+            reg2 = await client.post(
+                "/api/auth/register",
+                json={"full_name": "Rohan Das", "email": f"streak2_{uuid.uuid4().hex[:8]}@example.edu", "password": "Password123!"},
+            )
+            sid2 = reg2.json()["user"]["id"]
+            for idx, day_iso in enumerate(
+                ["2026-12-01T12:00:00+00:00", "2026-12-02T12:00:00+00:00", "2026-12-03T12:00:00+00:00"], start=1
+            ):
+                record_assessment_activity(sid2, f"assess-{idx}", occurred_at=day_iso)
+
+            # On Dec 3: assessment streak == 3, 3d milestone earned; project streak == 0 with zero milestones
+            a_st_dec3 = get_independent_streak(sid2, "assessment", reference_date=date(2026, 12, 3))
+            p_st_dec3 = get_independent_streak(sid2, "project", reference_date=date(2026, 12, 3))
+            assert a_st_dec3["current_streak"] == 3
+            assert a_st_dec3["longest_streak"] == 3
+            assert [m["days"] for m in a_st_dec3["earned_milestones"]] == [3]
+            assert p_st_dec3["current_streak"] == 0
+            assert p_st_dec3["earned_milestones"] == []
+
+            # Simulate project activity on Dec 4 & Dec 5 ONLY (missing assessment breaks assessment current_streak on Dec 5)
+            record_project_activity(sid2, "proj-1", occurred_at="2026-12-04T12:00:00+00:00")
+            record_project_activity(sid2, "proj-2", occurred_at="2026-12-05T12:00:00+00:00")
+
+            a_st_dec5 = get_independent_streak(sid2, "assessment", reference_date=date(2026, 12, 5))
+            p_st_dec5 = get_independent_streak(sid2, "project", reference_date=date(2026, 12, 5))
+            assert a_st_dec5["current_streak"] == 0  # broken by missed Dec 4 & 5
+            assert a_st_dec5["longest_streak"] == 3
+            assert [m["days"] for m in a_st_dec5["earned_milestones"]] == [3]  # milestone preserved!
+            assert p_st_dec5["current_streak"] == 2
+            assert p_st_dec5["longest_streak"] == 2
+            assert p_st_dec5["earned_milestones"] == []
 
     asyncio.run(run())

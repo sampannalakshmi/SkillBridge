@@ -25,6 +25,7 @@ def match_opportunities_to_student(
     role_skills_by_role: Dict[str, List[Dict[str, Any]]],
     completed_projects_count: int,
     opportunities: List[Dict[str, Any]],
+    claimed_skills: List[Dict[str, Any]] = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
     recommendations = compute_role_recommendations(
         student,
@@ -32,6 +33,7 @@ def match_opportunities_to_student(
         roles,
         role_skills_by_role,
         completed_projects_count=completed_projects_count,
+        claimed_skills=claimed_skills,
     )
 
     selected_role_id = student.get("selected_role_id")
@@ -45,6 +47,13 @@ def match_opportunities_to_student(
         target_roles = top_recommended_titles
 
     skill_lookup = {s["skill_name"].lower(): s for s in student_skills}
+    for c in (claimed_skills or []):
+        low_c = c["skill_name"].lower()
+        if low_c not in skill_lookup:
+            skill_lookup[low_c] = {
+                "skill_name": c["skill_name"],
+                "validation_status": "Self-reported" if c.get("verification_status") != "Verified" else "Assessment-validated",
+            }
     validated_skills_set = {
         s["skill_name"].lower()
         for s in student_skills
@@ -54,7 +63,7 @@ def match_opportunities_to_student(
         if float(ar.get("percentage", 0)) >= 60.0:
             validated_skills_set.add(ar["skill_name"].lower())
 
-    needs_discovery = len(student_skills) == 0
+    needs_discovery = len(skill_lookup) == 0
     needs_role_selection = selected_role_title is None
     onboarding_guidance: Optional[str] = None
     if needs_discovery and needs_role_selection:
@@ -109,7 +118,7 @@ def match_opportunities_to_student(
         )
 
         role_bonus = 35.0 if matches_selected_role else (25.0 if matches_recommended_role else 0.0)
-        relevance_score = round(min(100.0, skill_score + role_bonus), 1) if student_skills else 0.0
+        relevance_score = round(min(100.0, skill_score + role_bonus), 1) if skill_lookup else 0.0
 
         # Build transparent explanation
         reasons = []

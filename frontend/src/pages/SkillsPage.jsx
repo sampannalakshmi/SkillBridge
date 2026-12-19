@@ -28,6 +28,7 @@ const EMPTY_FORM = {
 
 export default function SkillsPage() {
   const [skills, setSkills] = useState([]);
+  const [claimedSkills, setClaimedSkills] = useState([]);
   const [catalog, setCatalog] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -42,6 +43,7 @@ export default function SkillsPage() {
     try {
       const [prof, cat] = await Promise.all([api.getSkillProfile(), api.getSkillCatalog()]);
       setSkills(prof.skills || []);
+      setClaimedSkills(prof.claimed_skills || []);
       setCatalog(cat.skills || []);
     } catch (err) {
       setError(err.message || 'Unable to load skills.');
@@ -97,14 +99,13 @@ export default function SkillsPage() {
             : {}),
         });
       } else {
-        await api.addSkill({
+        await api.claimSkill({
           skill_name: form.skill_name,
           category: form.category,
-          proficiency: form.proficiency,
+          stated_proficiency: form.proficiency,
           concepts_known: concepts,
           practical_experience: form.practical_experience,
           projects_evidence: form.projects_evidence,
-          evidence_source: form.evidence_source,
         });
       }
       setModalOpen(false);
@@ -125,6 +126,17 @@ export default function SkillsPage() {
     }
   };
 
+  const handleDeleteClaimed = async (id) => {
+    try {
+      await api.deleteClaimedSkill(id);
+      setClaimedSkills((prev) => prev.filter((c) => c.id !== id));
+    } catch (err) {
+      setError(err.message || 'Unable to delete claimed skill.');
+    }
+  };
+
+  const unverifiedClaims = claimedSkills.filter((c) => c.verification_status !== 'Verified');
+
   const grouped = CATEGORIES.map((cat) => ({
     category: cat,
     items: skills.filter((s) => s.category === cat),
@@ -132,25 +144,24 @@ export default function SkillsPage() {
 
   return (
     <Layout
-      title="Student Skill Profile"
-      subtitle="View, organize, edit, and validate your discovered technical and soft skills"
+      title="My Skills — Verified & Claimed Profile"
+      subtitle="Only skills verified with >= 75% on a 15-question assessment appear in Verified My Skills and Career Recommendations"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div className="flex flex-wrap gap-2 text-xs">
-          <Badge variant="Self-reported">Self-reported</Badge>
-          <Badge variant="Student-confirmed">Student-confirmed</Badge>
-          <Badge variant="Project-supported">Project-supported</Badge>
-          <Badge variant="Assessment-validated">Assessment-validated</Badge>
+          <Badge variant="Verified">Verified (75%+ Test Pass)</Badge>
+          <Badge variant="Claimed">Claimed (Needs Test)</Badge>
+          <Badge variant="Not Verified">Not Verified (&lt;75%)</Badge>
         </div>
 
         <div className="flex items-center gap-2.5">
           <button type="button" onClick={openAdd} className="btn-secondary">
             <Plus className="w-4 h-4" />
-            Add Skill
+            Claim Skill
           </button>
-          <Link to="/assessment" className="btn-primary">
+          <Link to="/assessment/skill-test" className="btn-primary">
             <UserCheck className="w-4 h-4" />
-            Validate My Skills
+            Verify a Skill (15 Qs)
           </Link>
         </div>
       </div>
@@ -162,17 +173,73 @@ export default function SkillsPage() {
         </div>
       )}
 
+      {/* Pending Claimed / Unverified Skills */}
+      {!loading && unverifiedClaims.length > 0 && (
+        <section className="card-surface overflow-hidden mb-6 border-amber-200">
+          <div className="px-6 py-3.5 bg-amber-50/80 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-amber-950">
+                Claimed Skills — Pending Verification ({unverifiedClaims.length})
+              </h2>
+              <p className="text-xs text-amber-800">
+                These skills are NOT counted as Verified Skills or in Career Recommendations until you score &gt;= 75% (12/15).
+              </p>
+            </div>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {unverifiedClaims.map((cs) => (
+              <div key={cs.id} className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-900">{cs.skill_name}</span>
+                    <Badge variant={cs.verification_status}>{cs.verification_status}</Badge>
+                    <Badge variant={cs.stated_proficiency}>Stated: {cs.stated_proficiency}</Badge>
+                    {cs.latest_score != null && (
+                      <span className="text-xs font-semibold text-red-700">
+                        Last Attempt: {cs.latest_score}% ({cs.correct_answers}/{cs.total_questions})
+                      </span>
+                    )}
+                  </div>
+                  {cs.concepts_known?.length > 0 && (
+                    <p className="text-xs text-slate-500">Concepts: {cs.concepts_known.join(', ')}</p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <Link
+                    to={`/assessment/skill-test?skill=${encodeURIComponent(cs.skill_name)}`}
+                    className="btn-primary py-1.5 px-3 text-xs"
+                  >
+                    {cs.verification_status === 'Not Verified'
+                      ? `Retake ${cs.skill_name} Assessment`
+                      : `Take ${cs.skill_name} Assessment`}
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteClaimed(cs.id)}
+                    className="p-2 rounded-lg border border-slate-200 text-red-600 hover:bg-red-50"
+                    title="Remove claimed skill"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {loading ? (
         <div className="card-surface p-8 text-sm text-slate-500">Loading your skill profile...</div>
       ) : skills.length === 0 ? (
         <EmptyState
           icon={CheckCircle2}
-          title="Your skill profile is empty"
-          description="Use the AI Skill Discovery Assistant or click 'Add Skill' to build your skill profile."
+          title="No verified skills in My Skills yet"
+          description="Discover your skills with the AI Assistant and pass each 15-question verification test (75%+) to add verified skills here."
           action={
             <div className="flex gap-2">
               <Link to="/discovery" className="btn-primary">Start AI Discovery</Link>
-              <button type="button" onClick={openAdd} className="btn-secondary">Add Manually</button>
+              <Link to="/assessment/skill-test" className="btn-secondary">Take Skill Verification Test</Link>
             </div>
           }
         />
@@ -181,8 +248,8 @@ export default function SkillsPage() {
           {grouped.map((group) => (
             <section key={group.category} className="card-surface overflow-hidden">
               <div className="px-6 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900">{group.category}</h2>
-                <span className="text-xs font-medium text-slate-500">{group.items.length} skill(s)</span>
+                <h2 className="text-sm font-bold text-slate-900">Verified — {group.category}</h2>
+                <span className="text-xs font-medium text-slate-500">{group.items.length} verified skill(s)</span>
               </div>
               <div className="divide-y divide-slate-100">
                 {group.items.map((sk) => (
@@ -190,11 +257,14 @@ export default function SkillsPage() {
                     <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-slate-900">{sk.skill_name}</span>
+                        <Badge variant="Verified">Verified</Badge>
                         <Badge variant={sk.proficiency}>{sk.proficiency}</Badge>
-                        <Badge variant={sk.validation_status}>{sk.validation_status}</Badge>
                         {sk.validated_score != null && (
                           <span className="text-xs font-semibold text-emerald-700">
                             Score: {sk.validated_score}%
+                            {sk.correct_answers != null && sk.total_questions
+                              ? ` (${sk.correct_answers}/${sk.total_questions})`
+                              : ''}
                           </span>
                         )}
                       </div>
@@ -206,29 +276,30 @@ export default function SkillsPage() {
                       {sk.practical_experience && (
                         <p className="text-xs text-slate-500">{sk.practical_experience}</p>
                       )}
-                      {sk.projects_evidence && (
-                        <p className="text-xs text-indigo-700">
-                          <span className="font-medium">Project evidence:</span> {sk.projects_evidence}
-                        </p>
-                      )}
-                      <div className="text-[11px] text-slate-400">
-                        Source: {sk.evidence_source} · Last updated:{' '}
-                        {sk.last_updated ? new Date(sk.last_updated).toLocaleDateString() : 'Today'}
+                      <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                        {sk.skill_id && <span>Skill ID: {sk.skill_id.slice(0, 8)}</span>}
+                        {sk.test_attempt_id && <span>Attempt ID: {sk.test_attempt_id.slice(0, 8)}</span>}
+                        <span>
+                          Assessment Date:{' '}
+                          {sk.assessment_date || sk.last_updated
+                            ? new Date(sk.assessment_date || sk.last_updated).toLocaleDateString()
+                            : 'Today'}
+                        </span>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
                       <Link
-                        to={`/assessment?skill=${encodeURIComponent(sk.skill_name)}`}
+                        to={`/assessment/skill-test?skill=${encodeURIComponent(sk.skill_name)}`}
                         className="btn-secondary py-1.5 px-3 text-xs"
                       >
-                        Assess
+                        Retake / Re-verify
                       </Link>
                       <button
                         type="button"
                         onClick={() => openEdit(sk)}
                         className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-                        title="Edit skill"
+                        title="Edit notes"
                       >
                         <Edit3 className="w-4 h-4" />
                       </button>
@@ -236,7 +307,7 @@ export default function SkillsPage() {
                         type="button"
                         onClick={() => handleDelete(sk.id)}
                         className="p-2 rounded-lg border border-slate-200 text-red-600 hover:bg-red-50"
-                        title="Remove skill"
+                        title="Remove verified skill"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

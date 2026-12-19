@@ -39,3 +39,12 @@ class SkillUpdateRequest(BaseModel):
     practical_experience: Optional[str] = Field(default=None, max_length=500)
     projects_evidence: Optional[str] = Field(default=None, max_length=500)
     evidence_source: Optional[Literal["Self-reported", "Student-confirmed", "Project-supported"]] = None
+
+
+class ClaimSkillRequest(BaseModel):
+    skill_name: str = Field(..., min_length=1, max_length=100)
+    category: SkillCategory = "Programming"
+    stated_proficiency: ProficiencyLevel = "Beginner"
+    concepts_known: List[str] = []
+    practical_experience: str = Field(default="", max_length=500)
+    projects_evidence: str = Field(default="", max_length=500)
