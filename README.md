@@ -101,7 +101,8 @@ Open `http://localhost:5173` in your browser.
 - `CODE_EXECUTION_API_URL` — Optional isolated code execution endpoint (Piston `/execute` or Judge0 CE). Leave blank for clearly labelled Preview / Static Analysis Mode (untrusted code is never executed on the FastAPI server).
 - `CODE_EXECUTION_API_KEY` — Optional API key for the remote code execution provider
 - `CODE_EXECUTION_PROVIDER` — `piston` (default) or `judge0`
-- `FRONTEND_ORIGIN` — Allowed CORS origin (default `http://localhost:5173`)
+- `FRONTEND_ORIGIN` — Allowed CORS origin(s), comma-separated (default `http://localhost:5173`)
+- `FRONTEND_ORIGIN_REGEX` — Optional regex for Vercel preview URLs (e.g. `https://skillbridge-.*\.vercel\.app`)
 - `AUTH_SECRET` — Secret key for signing local JWT sessions
 - `DEMO_SQLITE_PATH` — Local SQLite file path used in Demo Mode (default `./skillbridge_demo.db`)
 - `LINKEDIN_ACCESS_TOKEN` — Optional authorized LinkedIn Partner API OAuth token (disabled unless explicitly configured; never scrapes LinkedIn)
@@ -123,10 +124,19 @@ Open `http://localhost:5173` in your browser.
 
 ## Supabase Configuration
 
-1. Create a new Supabase project.
-2. Run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql), [`supabase/migrations/002_seed_data.sql`](supabase/migrations/002_seed_data.sql), [`supabase/migrations/003_assessment_upgrade.sql`](supabase/migrations/003_assessment_upgrade.sql), [`supabase/migrations/005_live_job_vacancies.sql`](supabase/migrations/005_live_job_vacancies.sql), and [`supabase/migrations/006_skill_verification_tests.sql`](supabase/migrations/006_skill_verification_tests.sql) in the Supabase SQL Editor.
-3. Add `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to `backend/.env` (and optionally `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` to `frontend/.env`).
-4. To grant admin access to an account in Supabase, update `role = 'admin'` in the `students` table directly in SQL.
+1. Open your **SkillBridge** Supabase project SQL Editor.
+2. Run the SQL migrations in exact order:
+   1. [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql)
+   2. [`supabase/migrations/002_seed_data.sql`](supabase/migrations/002_seed_data.sql)
+   3. [`supabase/migrations/003_assessment_upgrade.sql`](supabase/migrations/003_assessment_upgrade.sql)
+   4. [`supabase/migrations/004_coding_evaluation_security.sql`](supabase/migrations/004_coding_evaluation_security.sql)
+   5. [`supabase/migrations/005_live_job_vacancies.sql`](supabase/migrations/005_live_job_vacancies.sql)
+   6. [`supabase/migrations/006_skill_verification_tests.sql`](supabase/migrations/006_skill_verification_tests.sql)
+   7. [`supabase/migrations/007_independent_streaks.sql`](supabase/migrations/007_independent_streaks.sql)
+   8. [`supabase/migrations/008_supabase_production_fixes.sql`](supabase/migrations/008_supabase_production_fixes.sql)
+3. On first backend startup with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`, SkillBridge automatically populates any empty catalogue tables (`role_skills`, `assessment_questions`, `resources`, `projects`, `coding_questions`, `coding_test_cases`, `communication_questions`, `voice_questions`).
+4. Add `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to your backend `.env` / Render environment variables (and optionally `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` to Vercel/frontend `.env`).
+5. To grant admin access to an account in Supabase, update `role = 'admin'` in the `students` table directly in SQL.
 
 ---
 
@@ -174,5 +184,6 @@ When `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` or `AI_API_KEY` are not provid
 
 ## Deployment
 
-- **Frontend (Vercel):** Set root directory to `frontend`, build command `npm run build`, output directory `dist`, and configure `VITE_API_BASE_URL` pointing to your Render backend URL. `vercel.json` handles SPA routing.
-- **Backend (Render):** Use `render.yaml` (`rootDir: backend`, `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, plus the `skillbridge-daily-job-sync` cron job) and configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AI_API_KEY`, `FRONTEND_ORIGIN`, `AUTH_SECRET`, and `JOB_SYNC_CRON_SECRET`.
+- **Frontend (Vercel):** Set Root Directory to `frontend`, build command `npm run build`, output directory `dist`, and configure `VITE_API_BASE_URL` pointing to your Render backend URL. Both root `vercel.json` and `frontend/vercel.json` configure SPA routing.
+- **Backend (Render):** Deploy via [`render.yaml`](render.yaml) (`rootDir: backend`, `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`) and configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AI_API_KEY`, `FRONTEND_ORIGIN` (your Vercel URL), `AUTH_SECRET`, and `JOB_SYNC_CRON_SECRET`.
+- **Daily Job Sync Cron (GitHub Actions):** Set repository secrets `BACKEND_URL` (your Render URL) and `JOB_SYNC_CRON_SECRET` matching Render's secret so [`.github/workflows/daily_job_sync.yml`](.github/workflows/daily_job_sync.yml) triggers `POST /api/opportunities/sync/cron` daily at `03:00 UTC`.

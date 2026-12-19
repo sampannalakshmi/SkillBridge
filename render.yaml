@@ -5,6 +5,7 @@ services:
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
@@ -18,32 +19,33 @@ services:
         value: gpt-4o-mini
       - key: AI_BASE_URL
         value: https://api.openai.com/v1
+      - key: CODE_EXECUTION_API_URL
+        sync: false
+      - key: CODE_EXECUTION_API_KEY
+        sync: false
+      - key: CODE_EXECUTION_PROVIDER
+        value: piston
       - key: LINKEDIN_ACCESS_TOKEN
         sync: false
       - key: LINKEDIN_PARTNER_API_URL
         sync: false
+      - key: REMOTIVE_API_URL
+        value: https://remotive.com/api/remote-jobs?limit=50
+      - key: ARBEITNOW_API_URL
+        value: https://www.arbeitnow.com/api/job-board-api
       - key: JOB_SYNC_CRON_SECRET
         generateValue: true
       - key: ENABLE_DAILY_JOB_SYNC
         value: "true"
       - key: FRONTEND_ORIGIN
         sync: false
+      - key: FRONTEND_ORIGIN_REGEX
+        sync: false
       - key: AUTH_SECRET
         generateValue: true
 
-  - type: cron
-    name: skillbridge-daily-job-sync
-    runtime: python
-    rootDir: backend
-    schedule: "0 3 * * *"
-    buildCommand: pip install -r requirements.txt
-    startCommand: python -c "from app.services.job_sync_service import run_job_sync; print(run_job_sync('cron'))"
-    envVars:
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      - key: LINKEDIN_ACCESS_TOKEN
-        sync: false
-      - key: LINKEDIN_PARTNER_API_URL
-        sync: false
+# Daily job synchronization is triggered automatically by:
+# 1) .github/workflows/daily_job_sync.yml (free daily GitHub Actions cron calling POST /api/opportunities/sync/cron)
+# 2) In-process 24h scheduler (when ENABLE_DAILY_JOB_SYNC=true)
+# Optional paid Render Cron service can also run:
+# python -c "from app.services.job_sync_service import run_job_sync; print(run_job_sync('cron'))"

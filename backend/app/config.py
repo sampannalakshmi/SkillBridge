@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     # Security & Persistence
     FRONTEND_ORIGIN: str = "http://localhost:5173"
+    FRONTEND_ORIGIN_REGEX: str = ""
     AUTH_SECRET: str = "skillbridge-dev-secret-change-in-production-92a7f3"
     DEMO_SQLITE_PATH: str = "./skillbridge_demo.db"
 

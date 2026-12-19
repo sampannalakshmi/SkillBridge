@@ -522,6 +522,21 @@ class Repo:
 
     def upsert_role_skill(self, data: Dict[str, Any]) -> Dict[str, Any]:
         if _is_supabase():
+            existing_rows = supabase_client.select(  # type: ignore[union-attr]
+                "role_skills",
+                {"role_id": f"eq.{data['role_id']}", "skill_name": f"ilike.{data['skill_name']}"},
+            )
+            if existing_rows:
+                updated = supabase_client.update(  # type: ignore[union-attr]
+                    "role_skills",
+                    {"id": f"eq.{existing_rows[0]['id']}"},
+                    {
+                        "required_level": data["required_level"],
+                        "weight": data["weight"],
+                        "is_core": data["is_core"],
+                    },
+                )
+                return updated[0] if updated else existing_rows[0]
             return supabase_client.insert("role_skills", data)  # type: ignore[union-attr]
         existing = local_store.fetch_one(
             "SELECT * FROM role_skills WHERE role_id = ? AND lower(skill_name) = lower(?)",

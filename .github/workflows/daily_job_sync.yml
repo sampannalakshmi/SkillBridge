@@ -1,0 +1,22 @@
+name: Daily Live Job Sync
+
+on:
+  schedule:
+    # Runs once every day at 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  sync-vacancies:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger SkillBridge Daily Job Synchronization
+        run: |
+          if [ -z "${{ secrets.BACKEND_URL }}" ] || [ -z "${{ secrets.JOB_SYNC_CRON_SECRET }}" ]; then
+            echo "BACKEND_URL or JOB_SYNC_CRON_SECRET secret is not configured in GitHub repository secrets. Skipping."
+            exit 0
+          fi
+          curl --fail --show-error --silent -X POST \
+            "${{ secrets.BACKEND_URL }}/api/opportunities/sync/cron" \
+            -H "X-Cron-Secret: ${{ secrets.JOB_SYNC_CRON_SECRET }}" \
+            -H "Content-Type: application/json"

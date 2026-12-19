@@ -17,10 +17,15 @@ from app.routers import (
 )
 from app.services.ai_service import ai_service
 from app.services.job_sync_service import start_daily_scheduler, stop_daily_scheduler
+from app.services.supabase_seed import ensure_supabase_catalog_seeded
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        ensure_supabase_catalog_seeded()
+    except Exception:
+        pass
     start_daily_scheduler()
     try:
         yield
@@ -35,19 +40,22 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-origins = [o.strip() for o in settings.FRONTEND_ORIGIN.split(",") if o.strip()]
+origins = [o.strip().rstrip("/") for o in settings.FRONTEND_ORIGIN.split(",") if o.strip()]
 if "http://localhost:5173" not in origins:
     origins.append("http://localhost:5173")
 if "http://127.0.0.1:5173" not in origins:
     origins.append("http://127.0.0.1:5173")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+cors_kwargs = {
+    "allow_origins": origins,
+    "allow_credentials": True,
+    "allow_methods": ["*"],
+    "allow_headers": ["*"],
+}
+if settings.FRONTEND_ORIGIN_REGEX.strip():
+    cors_kwargs["allow_origin_regex"] = settings.FRONTEND_ORIGIN_REGEX.strip()
+
+app.add_middleware(CORSMiddleware, **cors_kwargs)
 
 app.include_router(auth.router)
 app.include_router(chat.router)

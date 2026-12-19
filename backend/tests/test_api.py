@@ -1284,3 +1284,77 @@ def test_two_independent_streak_systems():
             assert p_st_dec5["earned_milestones"] == []
 
     asyncio.run(run())
+
+
+def test_supabase_catalog_seeder_and_role_skill_upsert(monkeypatch):
+    from app.config import settings
+    from app.services import supabase_seed
+    from app.db_repo import repo
+
+    store = {
+        "skills": [],
+        "job_roles": [],
+        "role_skills": [],
+        "assessment_questions": [],
+        "resources": [],
+        "projects": [],
+        "opportunities": [],
+        "coding_questions": [],
+        "coding_test_cases": [],
+        "communication_questions": [],
+        "voice_questions": [],
+    }
+
+    class FakeSupabase:
+        def select(self, table, filters=None, order=None):
+            rows = list(store.get(table, []))
+            if filters:
+                for k, expr in filters.items():
+                    if expr.startswith("eq."):
+                        val = expr[3:]
+                        rows = [r for r in rows if str(r.get(k)) == val]
+                    elif expr.startswith("ilike."):
+                        val = expr[6:].lower()
+                        rows = [r for r in rows if str(r.get(k, "")).lower() == val]
+            return rows
+
+        def insert(self, table, payload):
+            row = {"id": str(uuid.uuid4()), **payload}
+            store.setdefault(table, []).append(row)
+            return row
+
+        def update(self, table, filters, payload):
+            rows = self.select(table, filters)
+            for r in rows:
+                r.update(payload)
+            return rows
+
+    fake_sb = FakeSupabase()
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "service-role-secret-mock")
+    monkeypatch.setattr(supabase_seed, "supabase_client", fake_sb)
+    monkeypatch.setattr("app.db_repo.supabase_client", fake_sb)
+
+    # First run populates every catalogue table
+    first = supabase_seed.ensure_supabase_catalog_seeded()
+    assert first["skipped"] is False
+    assert first["seeded_counts"]["skills"] >= 20
+    assert first["seeded_counts"]["job_roles"] >= 8
+    assert first["seeded_counts"]["role_skills"] >= 40
+    assert first["seeded_counts"]["coding_questions"] >= 5
+    assert len(store["coding_test_cases"]) >= 10
+
+    # Second run is completely idempotent (no duplicate inserts)
+    prev_roles_count = len(store["job_roles"])
+    second = supabase_seed.ensure_supabase_catalog_seeded()
+    assert second["seeded_counts"] == {}
+    assert len(store["job_roles"]) == prev_roles_count
+
+    # Upserting an existing role_skill updates instead of inserting a duplicate
+    py_role_id = next(r["id"] for r in store["job_roles"] if r["title"] == "Python Developer")
+    before_rs = len(store["role_skills"])
+    updated_rs = repo.upsert_role_skill(
+        {"role_id": py_role_id, "skill_name": "Python", "required_level": "Advanced", "weight": 3, "is_core": True}
+    )
+    assert len(store["role_skills"]) == before_rs
+    assert updated_rs["required_level"] == "Advanced"
